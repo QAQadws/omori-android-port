@@ -252,6 +252,11 @@ test('compact touch layout keeps enlarged pads and all remapping keys independen
 
         const selectors = [face, dpad, '.control-tools', ...indices.slice(8).map(faceButton)];
         const bounds = await Promise.all(selectors.map(point));
+        const [, , tools, lb, rb, view] = bounds;
+        near(view.y, tools.y, 'compact top row');
+        for (const shoulder of [lb, rb]) {
+            near(shoulder.y - shoulder.height / 2, tools.y + tools.height / 2, 'compact shoulder row sits directly below');
+        }
         for (const [i, control] of bounds.entries()) {
             assert.ok(control.x - control.width / 2 >= 0 && control.x + control.width / 2 <= width &&
                 control.y - control.height / 2 >= 0 && control.y + control.height / 2 <= height, selectors[i] + ' fits');
@@ -417,23 +422,24 @@ test('a pending resource retry does not queue taps on the game canvas', browserT
     assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
 });
 
-test('default header keeps the shoulders mirrored and gives the utilities their own touch targets', browserTestOptions, async t => {
+test('default utilities and shoulders occupy two adjacent top rows', browserTestOptions, async t => {
     const {evaluate, point, tap, resize} = await openFixture(t);
     const selectors = [faceButton(4), faceButton(5), faceButton(8), '.layout-toggle', '.visibility-toggle'];
     for (const [width, height] of [[584, 290], [640, 360], [732, 360], [1024, 600]]) {
         await resize(width, height);
-        const header = await Promise.all(selectors.map(point));
-        const [lb, rb, view, settings, eye] = header;
+        const buttons = await Promise.all(selectors.map(point));
+        const [lb, rb, view, settings, eye] = buttons;
+        const pads = await Promise.all([dpad, face].map(point));
         near(lb.x, width - rb.x, 'shoulder insets at ' + width);
         near(lb.y, rb.y, 'shoulder row at ' + width);
         assert.ok(view.x < width / 2 && settings.x > width / 2 && eye.x > width / 2);
+        assert.ok(view.y < height / 4, 'first row stays at the top at ' + width);
         for (const utility of [view, settings, eye]) {
-            assert.ok(utility.y - utility.height / 2 >= lb.y + lb.height / 2 - .1,
-                'utility targets sit below the shoulder row at ' + width);
+            near(utility.y, view.y, 'utility row at ' + width);
+            near(lb.y - lb.height / 2, utility.y + utility.height / 2, 'shoulder row sits directly below at ' + width);
         }
-        const pads = await Promise.all([dpad, face].map(point));
-        const targets = header.concat(pads);
-        header.forEach((button, i) => {
+        const targets = buttons.concat(pads);
+        buttons.forEach((button, i) => {
             assert.ok(button.width >= 48 && button.height >= 48, selectors[i] + ' hit area');
             for (const other of targets.slice(i + 1)) {
                 assert.ok(Math.abs(button.x - other.x) >= (button.width + other.width) / 2 - .1 ||
@@ -451,7 +457,7 @@ test('default header keeps the shoulders mirrored and gives the utilities their 
             .filter(button => button.getBoundingClientRect().width).length`), 1);
         assert.deepEqual(await point('.visibility-toggle'), eye, 'reveal stays under the same finger');
         await tap('.visibility-toggle');
-        assert.deepEqual(await Promise.all(selectors.map(point)), header, 'revealing restores the full header');
+        assert.deepEqual(await Promise.all(selectors.map(point)), buttons, 'revealing restores all controls');
     }
     for (const i of [4, 5, 8]) await tap(faceButton(i));
     assert.deepEqual(await evaluate('presses'), [4, 5, 8]);
@@ -506,9 +512,11 @@ test('face buttons move as one diamond and both pad sizes persist independently'
         near(p.y, moved[i].y - 8, 'drag from the empty center');
     });
     await drag(dpad, 75, -15);
-    // Move beyond View's hit target, since shoulder edits now avoid other buttons.
-    await drag(faceButton(4), 74, 38);
-    near((await point(faceButton(4))).x, initialLB.x + 74, 'shoulder still moves independently');
+    const shoulder = await point(faceButton(4));
+    await drag(faceButton(4), 225 - shoulder.x, 136 - shoulder.y);
+    const movedShoulder = await point(faceButton(4));
+    near(movedShoulder.x, 225, 'shoulder still moves independently');
+    near(movedShoulder.y, 136, 'custom shoulder y');
     near((await point(dpad)).x, initialDpad.x + 75, 'direction pad drag');
 
     await sliderEnd(faceSize, -1);
@@ -562,6 +570,7 @@ test('face buttons move as one diamond and both pad sizes persist independently'
     assert.deepEqual(await evaluate(readStorage), {opacity: 65, positions: {}, sizes: {dpad: 100, facepad: 100}});
     near((await point(faceButton(0))).x, initial[0].x, 'default face position');
     near((await point(dpad)).width, initialDpad.width, 'default direction pad size');
+    assert.deepEqual(await point(faceButton(4)), initialLB, 'restoring defaults moves the shoulder back to the second header row');
 });
 
 test('old single-button positions become one movable face group after a hidden startup', browserTestOptions, async t => {

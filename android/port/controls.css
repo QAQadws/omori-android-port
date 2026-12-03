@@ -196,12 +196,12 @@
 }
 #omori-controls .left-shoulder { left: calc(var(--left) + var(--rail-inset)); right: 50%; }
 #omori-controls .right-shoulder { right: calc(var(--right) + var(--rail-inset)); left: 50%; direction: rtl; }
-#omori-controls .shoulders [data-button="4"], #omori-controls .shoulders [data-button="5"] { grid-area: 1 / 1; }
-#omori-controls .shoulders [data-button="8"] { grid-area: 2 / 1; }
-/* Leave the two outer slots on the second row clear when extra bindings appear. */
-#omori-controls .right-shoulder::before { content: ''; grid-area: 2 / 1 / 3 / span 2; }
+#omori-controls .shoulders [data-button="4"], #omori-controls .shoulders [data-button="5"] { grid-area: 2 / 1; }
+#omori-controls .shoulders [data-button="8"] { grid-area: 1 / 1; }
+/* Reserve the two outer slots for the tools when extra bindings appear. */
+#omori-controls .right-shoulder::before { content: ''; grid-area: 1 / 1 / 2 / span 2; }
 #omori-controls .control-tools {
-    top: calc(var(--top) + var(--header-touch-size));
+    top: var(--top);
     right: var(--right);
     display: flex;
     flex-direction: row-reverse;
@@ -361,7 +361,7 @@
 #omori-controls.is-compact-layout .left-shoulder { left: var(--compact-left); }
 #omori-controls.is-compact-layout .right-shoulder,
 #omori-controls.is-compact-layout .control-tools { right: var(--compact-right); }
-#omori-controls.is-compact-layout .control-tools { top: calc(var(--compact-top) + var(--header-touch-size)); }
+#omori-controls.is-compact-layout .control-tools { top: var(--compact-top); }
 #omori-controls.is-compact-layout .shoulders .cap,
 #omori-controls.is-compact-layout .control-tools .cap { min-width: 0; max-width: 100%; max-height: 100%; }
 #omori-controls.is-compact-layout .direction-pad,
