@@ -99,7 +99,7 @@
         panel.hidden = true;
         settings.setAttribute('aria-controls', panel.id);
         const heading = make('div', 'layout-heading', panel);
-        const hint = make('p', 'layout-hint', heading);
+        const move = make('button', 'layout-move', heading);
         const dock = make('button', 'layout-dock', heading);
         const opacity = makeRange(panel, 'layout-opacity', 0, 100, 1);
         const sizeRanges = {
@@ -122,11 +122,11 @@
             const locale = (window.LanguageManager && LanguageManager._language) || navigator.language;
             const zh = /^(sc|ch|zh)/i.test(locale);
             const name = zh ? '调整触控布局' : 'Edit touch layout';
-            settings.title = name;
-            settings.setAttribute('aria-label', name);
-            settings.setAttribute('aria-expanded', String(editing));
+            settings.title = editing && panel.hidden ? (zh ? '显示布局工具栏' : 'Show layout toolbar') : name;
+            settings.setAttribute('aria-label', settings.title);
+            settings.setAttribute('aria-expanded', String(!panel.hidden));
             panel.setAttribute('aria-label', name);
-            hint.textContent = zh ? '拖动按键调整位置' : 'Drag buttons to move them';
+            move.textContent = zh ? '移动按键' : 'Move buttons';
             opacity.caption.textContent = zh ? '按键不透明度' : 'Button opacity';
             sizeRanges.dpad.caption.textContent = zh ? '十字键大小' : 'D-pad size';
             sizeRanges.facepad.caption.textContent = zh ? 'ABXY 大小' : 'ABXY size';
@@ -313,6 +313,17 @@
             if (root.hasPointerCapture(pointer)) root.releasePointerCapture(pointer);
         }
 
+        function showToolbar(visible) {
+            releaseDrag();
+            const previousFocus = document.activeElement;
+            panel.hidden = !visible;
+            settings.tabIndex = visible ? -1 : 0;
+            root.classList.toggle('is-moving-controls', !visible);
+            labels();
+            if (visible && previousFocus === settings) move.focus();
+            if (!visible && panel.contains(previousFocus)) settings.focus();
+        }
+
         function open() {
             if (editing || root.classList.contains('is-collapsed')) return;
             clearContacts();
@@ -320,7 +331,7 @@
             current = copy(saved);
             root.classList.add('is-editing');
             panel.classList.remove('is-bottom');
-            panel.hidden = false;
+            showToolbar(true);
             refresh();
         }
 
@@ -334,13 +345,15 @@
             current = saved;
             editing = false;
             panel.hidden = true;
-            root.classList.remove('is-editing');
+            settings.tabIndex = -1;
+            root.classList.remove('is-editing', 'is-moving-controls');
             clearContacts();
             refresh();
-            if (panel.contains(document.activeElement)) document.activeElement.blur();
+            if (panel.contains(document.activeElement) || document.activeElement === settings) document.activeElement.blur();
         }
 
-        activate(settings, open);
+        activate(settings, () => editing ? showToolbar(true) : open());
+        activate(move, () => showToolbar(false));
         activate(discard, () => close(false));
         activate(done, () => close(true));
         activate(reset, () => { releaseDrag(); current = defaults(); refresh(); });
@@ -363,7 +376,7 @@
         }
 
         root.addEventListener('pointerdown', event => {
-            if (!editing || panel.contains(event.target)) return;
+            if (!editing || panel.contains(event.target) || settings.contains(event.target)) return;
             event.stopPropagation();
             event.preventDefault();
             if (moving || event.button !== 0) return;
@@ -393,8 +406,9 @@
         }
         // Let MV see key releases for keys that were already down when editing began.
         panel.addEventListener('keydown', event => event.stopPropagation());
+        settings.addEventListener('keydown', event => { if (editing) event.stopPropagation(); });
         root.addEventListener('click', event => {
-            if (editing && !panel.contains(event.target)) {
+            if (editing && !panel.contains(event.target) && !settings.contains(event.target)) {
                 event.preventDefault();
                 event.stopPropagation();
             }

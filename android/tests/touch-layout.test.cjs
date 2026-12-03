@@ -196,6 +196,58 @@ test('custom shoulder positions stay independently tappable when a short viewpor
     assert.deepEqual(await Promise.all([point(shoulder), point(view)]), wide);
 });
 
+test('move mode exposes a saved shoulder covered by both toolbar positions', browserTestOptions, async t => {
+    const {evaluate, point, resize, tap, drag, reload} = await openFixture(t);
+    const shoulder = faceButton(4);
+    const hitShoulder = async selector => {
+        const {x, y} = await point(shoulder);
+        return evaluate(`!!document.elementFromPoint(${x},${y}).closest(${JSON.stringify(selector)})`);
+    };
+    await resize(640, 300);
+    await tap('.layout-toggle');
+    const initial = await point(shoulder);
+    await drag(shoulder, 320 - initial.x, 150 - initial.y);
+    await tap('.layout-done');
+    const centered = await evaluate(readStorage);
+    assert.deepEqual(centered.positions['button-4'], {x: .5, y: .5});
+
+    for (const height of [300, 240]) {
+        await resize(640, height);
+        await reload();
+        const center = await point(shoulder);
+        await tap('.layout-toggle');
+        assert.equal(await hitShoulder('.layout-panel'), true);
+        await tap('.layout-dock');
+        assert.equal(await hitShoulder('.layout-panel'), true);
+
+        await tap('.layout-move');
+        assert.equal(await evaluate('OmoriControls.isEditing()'), true);
+        assert.deepEqual(await point(shoulder), center);
+        assert.equal(await hitShoulder(shoulder), true);
+        await drag(shoulder, -125, 6);
+        const moved = await point(shoulder);
+        near(moved.x, center.x - 125, 'moved shoulder x');
+        near(moved.y, center.y + 6, 'moved shoulder y');
+        assert.deepEqual(await evaluate('presses'), []);
+        assert.deepEqual(await evaluate(readStorage), centered);
+
+        await tap('.layout-toggle');
+        await tap('.layout-cancel');
+        assert.deepEqual(await point(shoulder), center);
+    }
+
+    await tap('.layout-toggle');
+    await tap('.layout-move');
+    await drag(shoulder, -125, 6);
+    const moved = await point(shoulder);
+    await tap('.layout-toggle');
+    await tap('.layout-done');
+    await reload();
+    assert.deepEqual(await point(shoulder), moved);
+    await tap(shoulder);
+    assert.deepEqual(await evaluate('presses'), [4]);
+});
+
 test('only fingers that started inside the game canvas count toward its two-finger cancel', browserTestOptions, async t => {
     const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
     const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));

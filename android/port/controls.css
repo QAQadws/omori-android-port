@@ -307,6 +307,8 @@
 }
 #omori-controls.is-editing { pointer-events: auto; touch-action: none; }
 #omori-controls.is-editing .control-tools { visibility: hidden; }
+#omori-controls.is-moving-controls .layout-toggle { visibility: visible; }
+#omori-controls.is-moving-controls .layout-toggle .cap { background: #1b1b1b; border: 1px solid var(--line); }
 #omori-controls.is-editing .face-pad { pointer-events: auto; }
 #omori-controls.is-editing [data-layout-id] {
     opacity: var(--edit-opacity);
@@ -337,8 +339,13 @@
 }
 #omori-controls .layout-panel.is-bottom { top: auto; bottom: 4px; bottom: max(4px, env(safe-area-inset-bottom)); }
 #omori-controls .layout-heading, #omori-controls .layout-actions { display: flex; align-items: center; }
-#omori-controls .layout-hint { flex: 1; margin: 0; font-weight: 550; }
 #omori-controls .layout-panel button { border-radius: 5px; padding: 0 9px; min-height: 40px; }
+#omori-controls .layout-panel .layout-move {
+    margin-left: -6px;
+    margin-right: auto;
+    background: #242424;
+    font-weight: 550;
+}
 #omori-controls .layout-panel .layout-dock { min-width: 40px; margin-right: -6px; font-size: 18px; }
 #omori-controls .layout-range {
     display: grid;

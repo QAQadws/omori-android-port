@@ -44,21 +44,99 @@ function adaptAudioLoading(source) {
     if (start < 0 || end < 0) throw new Error('Android port could not locate the MV audio loader');
     let audio = source.slice(start, end);
     const newline = audio.includes('\r\n') ? '\r\n' : '\n';
+    audio = replaceRequired(audio, '        var xhr = new XMLHttpRequest();',
+        '        var xhr = this._audioRequest = new XMLHttpRequest();');
     // WebView reports HTTP failures through onload. Use the same engine retry as network errors.
     audio = replaceRequired(audio, 'if (xhr.status < 400) {',
-        'if (xhr.status < 200 || xhr.status >= 300 || !xhr.response) return xhr.onerror();\n            try {');
+        'if (this._audioRequest !== xhr) return;\n            if (xhr.status < 200 || xhr.status >= 300 || !xhr.response) return xhr.onerror();\n            try {');
     audio = replaceRequired(audio, 'this._onXhrLoad(xhr);',
         'this._onXhrLoad(xhr);\n            } catch (error) {\n                xhr.onerror();');
+    audio = replaceRequired(audio, 'xhr.onerror = this._loader || function(){this._hasError = true;}.bind(this);',
+        `xhr.onerror = function() {
+            if (this._audioRequest !== xhr) return;
+            this._audioRequest = null;
+            if (this._loader) this._loader();
+            else this._hasError = true;
+        }.bind(this);`);
     // The decoder can also fail after a successful request. Reset loop data on each attempt.
     audio = replaceRequired(audio, 'this._readLoopComments(new Uint8Array(array));',
         'this._loopStart = this._loopLength = this._sampleRate = 0;\n    this._readLoopComments(new Uint8Array(array));');
     audio = replaceRequired(audio, '        this._buffer = buffer;',
-        '        this._hasError = false;\n        this._buffer = buffer;');
+        `        if (this._audioRequest !== xhr) return;
+        if (!buffer) return xhr.onerror();
+        this._audioRequest = null;
+        this._hasError = false;
+        this._buffer = buffer;`);
     audio = replaceRequired(audio, 'WebAudio._context.decodeAudioData(array, function(buffer) {',
         'var decoding = WebAudio._context.decodeAudioData(array, function(buffer) {');
     audio = replaceRequired(audio, ['        this._onLoad();', '    }.bind(this));'].join(newline),
-        '        this._onLoad();\n    }.bind(this), xhr.onerror);\n    if (decoding) decoding.catch(function() {});');
+        '        this._onLoad();\n    }.bind(this), xhr.onerror);\n    if (decoding) decoding.catch(xhr.onerror);');
+    audio = replaceRequired(audio, ['/**', ' * @method _startPlaying'].join(newline), `WebAudio.prototype._cancelLoad = function() {
+    var xhr = this._audioRequest;
+    this._audioRequest = null;
+    if (xhr) xhr.abort();
+    if (this._loader) this._loader.cancel();
+    this._loadListeners.length = 0;
+};
+
+/**
+ * @method _startPlaying`);
     return source.slice(0, start) + audio + source.slice(end);
+}
+
+function adaptResourceRetry(source) {
+    const start = source.indexOf('ResourceHandler.createLoader = function(');
+    const end = source.indexOf('ResourceHandler.exists =', start);
+    if (start < 0 || end < 0) throw new Error('Android port could not locate the MV resource retry handler');
+    return source.slice(0, start) + `ResourceHandler.createLoader = function(url, retryMethod, resignMethod, retryInterval) {
+    retryInterval = retryInterval || this._defaultRetryInterval;
+    var reloaders = this._reloaders;
+    var retryCount = 0;
+    var timer;
+    var queuedRetry;
+    var cancelled = false;
+
+    function retry() {
+        if (cancelled) return;
+        if (retryCount < retryInterval.length) {
+            timer = setTimeout(function() {
+                timer = undefined;
+                if (!cancelled) retryMethod();
+            }, retryInterval[retryCount++]);
+        } else {
+            if (resignMethod) resignMethod();
+            if (!url) return;
+            if (reloaders.length === 0) {
+                Graphics.printLoadingError(url);
+                SceneManager.stop();
+            }
+            queuedRetry = function() {
+                queuedRetry = undefined;
+                retryCount = 0;
+                retryMethod();
+            };
+            queuedRetry.url = url;
+            reloaders.push(queuedRetry);
+        }
+    }
+
+    retry.cancel = function() {
+        cancelled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        var index = reloaders.indexOf(queuedRetry);
+        if (index < 0) return;
+        reloaders.splice(index, 1);
+        if (reloaders.length === 0) {
+            Graphics.eraseLoadingError();
+            SceneManager.resume();
+        } else if (index === 0) {
+            Graphics.printLoadingError(reloaders[0].url);
+        }
+    };
+    return retry;
+};
+
+` + source.slice(end);
 }
 
 exports.transform = function transform(relativePath, source) {
@@ -93,7 +171,7 @@ exports.transform = function transform(relativePath, source) {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');
     }
-    if (relativePath === 'js/rpg_core.js') return adaptAudioLoading(source);
+    if (relativePath === 'js/rpg_core.js') return adaptResourceRetry(adaptAudioLoading(source));
     if (relativePath === 'js/rpg_managers.js') {
         // The single-use checkpoint is loaded directly, without menu metadata.
         source = replaceRequired(source, '    StorageManager.save(savefileId, json);',

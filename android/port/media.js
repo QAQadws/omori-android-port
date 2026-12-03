@@ -62,7 +62,17 @@
         for (const method of ['stopBgm', 'stopBgs', 'stopMe']) {
             const stop = AudioManager[method];
             AudioManager[method] = function () {
+                const bgm = method === 'stopBgm' ? this._bgmBuffer : null;
                 stop.apply(this, arguments);
+                if (bgm instanceof WebAudio && !bgm.isReady()) {
+                    const item = Object.values(this._cache._items).find(item => item.buffer === bgm);
+                    const reserved = item && (item.reservationId || Object.values(this._cache._containers)
+                        .some(keys => keys.includes(item.key)));
+                    if (!reserved) {
+                        if (item) this._cache.releaseItem(item.key);
+                        bgm._cancelLoad();
+                    }
+                }
                 this._cache.truncateCache();
             };
         }
@@ -127,7 +137,6 @@
         let listening = true;
         let failedAttempt = false;
         let resumeAt = 0;
-        let queuedRetry;
         let retry = ResourceHandler.createLoader(url, reload);
         const load = {blocked: false, fail, ready, require, dispose};
         loadsBySource.set(source, load);
@@ -138,16 +147,10 @@
             loadSource();
         }
 
-        function retryFailure() {
-            const pending = ResourceHandler._reloaders.length;
-            retry();
-            queuedRetry = ResourceHandler._reloaders[pending];
-        }
-
         function require() {
             if (required) return;
             required = true;
-            if (failedAttempt) retryFailure();
+            if (failedAttempt) retry();
         }
 
         function fail() {
@@ -157,37 +160,25 @@
             load.blocked = true;
             if (!source.paused) source.pause();
             onError();
-            if (required) retryFailure();
+            if (required) retry();
         }
 
         function ready() {
             if (!load.blocked) return false;
             load.blocked = false;
             failedAttempt = false;
+            retry.cancel();
             retry = ResourceHandler.createLoader(url, reload);
             if (resumeAt > 0 && Number.isFinite(source.duration)) {
                 source.currentTime = Math.min(resumeAt, Math.max(0, source.duration - 0.05));
             }
-            cancelQueuedRetry();
             return true;
-        }
-
-        function cancelQueuedRetry() {
-            const pending = ResourceHandler._reloaders;
-            const index = pending.indexOf(queuedRetry);
-            queuedRetry = undefined;
-            if (index < 0) return;
-            pending.splice(index, 1);
-            if (pending.length === 0) {
-                Graphics.eraseLoadingError();
-                SceneManager.resume();
-            }
         }
 
         function dispose() {
             listening = false;
             loadsBySource.delete(source);
-            cancelQueuedRetry();
+            retry.cancel();
         }
         return load;
     }
@@ -244,6 +235,41 @@
         };
     }
 
+    function waitForWhiteSpaceMovie(player) {
+        const name = 'whitespace_something.webm';
+        const waitMode = 'omoriWhiteSpaceMovieStart';
+        const command355 = Game_Interpreter.prototype.command355;
+        const updateWaitMode = Game_Interpreter.prototype.updateWaitMode;
+        Game_Interpreter.prototype.command355 = function () {
+            const start = this._index;
+            const result = command355.call(this);
+            // Both White Space events start this specific clip immediately before
+            // their fade and fixed waits. The same scripts exist in older saves.
+            if (this._index === start + 1 &&
+                    this._list[start].parameters[0].trim() === `ysp.VideoPlayer.newVideo('${name}', 1)` &&
+                    this.currentCommand().parameters[0].trim() === 'ysp.VideoPlayer.playVideoById(1)') {
+                this.setWaitMode(waitMode);
+            }
+            return result;
+        };
+        Game_Interpreter.prototype.updateWaitMode = function () {
+            if (this._waitMode !== waitMode) return updateWaitMode.call(this);
+            const video = player.getVideoById(1);
+            const clip = loadsByName.get(name);
+            if (!clip || !clip.users.has(video)) {
+                // Sprite and decoder state are not serialized with an interpreter.
+                player.newVideo(name, 1);
+                player.playVideoById(1);
+                return true;
+            }
+            const {source} = clip;
+            if (clip.load.blocked || !clip.texture.baseTexture.hasLoaded ||
+                    (source.paused && !source.ended) || source.currentTime <= 0) return true;
+            this.setWaitMode('');
+            return false;
+        };
+    }
+
     function installSpriteMovies() {
         const player = ysp.VideoPlayer;
         const loadVideo = player.loadVideo;
@@ -294,6 +320,7 @@
             return Array.from(loadsByName.values()).every(clip => !clip.requestedBy || isReady(clip));
         };
         waitForEventMovie(player);
+        waitForWhiteSpaceMovie(player);
         player.newVideo = function (name, id = 'video') {
             const replaced = this.getVideoById(id);
             this.loadVideo(name);

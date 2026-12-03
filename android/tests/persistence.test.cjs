@@ -10,6 +10,11 @@ const lz = require('../../js/libs/lz-string');
 const root = path.resolve(__dirname, '../..');
 const source = name => fs.readFileSync(path.join(root, name), 'utf8');
 
+function slotPreview(faceName = '01_OMORI_BATTLE', timestamp = 100) {
+    return {timestamp, playtime: '00:00:00', chapter: 'PROLOGUE', location: 'WHITE SPACE',
+        actorData: {name: 'OMORI', level: 1, faceName, faceIndex: 0}};
+}
+
 function fixture() {
     const files = new Map(), times = new Map();
     let full = false;
@@ -18,6 +23,7 @@ function fixture() {
         Scene_OmoriFile: class {loadGame() {}}, $gameTemp: {},
         SceneManager: { catchException(error) {throw error;} }, Scene_OmoriTitleScreen: class {},
         LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
+        Playtime_Manager: {clear() {this.accumulator = 0;}},
         $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
         StorageManager: {
             load: id => lz.decompressFromBase64(files.get(id) || ''),
@@ -30,6 +36,7 @@ function fixture() {
             writeFileSync: (key, text) => { if (full) throw Error('ENOSPC'); files.set(key, text); }
         },
         OmoriHost: {
+            exists: key => fs.existsSync(path.join(root, key)),
             saveModified: p => times.get(Number(p.slice(5))) || 0,
             readText: p => p === 'data/Map096.json' ? source(p) : null
         },
@@ -125,7 +132,6 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.ImageManager = {isObjectCharacter: () => false, clearRequest() {}};
     ctx.Graphics = {frameCount: 1};
     ctx.console.error = () => {};
-    ctx.OmoriHost.exists = key => fs.existsSync(path.join(root, key));
     ctx.StorageManager.isLocalMode = () => true;
     ctx.StorageManager.remove = id => files.delete(id);
     const managers = source('js/rpg_managers.js');
@@ -157,7 +163,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
         $eventData.addCategory('eventcon');
         $eventData.setValueExt('eventcon', 99, 6, ['quest', 1]);`);
     const saved = read('JsonEx.stringify(DataManager.makeSaveContents())');
-    const preview = {timestamp: 100, actorData: {faceName: 'OMORI'}};
+    const preview = slotPreview();
     set(0, JSON.stringify([null, preview, preview]));
     set(1, saved);
     ctx.DataManager._lastAccessedId = 2;
@@ -372,7 +378,8 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     set(1, json);
     const live = {sentinel: true};
     ctx.$gameParty = live;
-    const valid = {actorData: {name: 'SUNNY', faceName:'01_FA_OMORI_BATTLE'}, timestamp: 42};
+    const valid = slotPreview('01_FA_OMORI_BATTLE', 42);
+    valid.actorData.name = 'SUNNY';
     set(2, json);
     set(3, 'damaged slot');
     times.set(1, 8777);
@@ -412,25 +419,126 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     assert.equal(ctx.DataManager.loadGlobalInfo()[1].location, 'A custom room');
 });
 
+test('Continue reserves and draws only existing portraits, retaining saves whose portrait cannot be recovered', () => {
+    const {ctx, times, set, read} = fixture();
+    const core = source('js/rpg_core.js');
+    read(core.slice(core.indexOf('function JsonEx()'), core.indexOf('function Decrypter()')));
+    read(source('js/rpg_objects.js'));
+    const plugin = source('js/plugins/Omori Save & Load.js');
+    read(plugin.slice(plugin.indexOf('Game_Actor.prototype.faceSaveLoad ='), plugin.indexOf('_TDS_.OmoriSaveLoad.DataManager_makeSavefileInfo')));
+    const files = new Set(['img/faces/01_OMORI_BATTLE.png', 'img/characters/Atlas Variant.png']);
+    ctx.OmoriHost.exists = key => files.has(key);
+    ctx.AtlasManager = {hasAltasData: key => key === 'img/faces/Atlas Only.png'};
+    ctx.$dataActors[5] = {id: 5};
+    ctx.LanguageManager.getMessageData = key => ({
+        'XX_BLUE.Map_Display_Names': {96: 'VAST FOREST'}, 'XX_BLUE.Chapter_Names': {},
+        'XX_BLUE.Window_OmoriFileInformation': {refresh_contents_fontsize: 20, refresh_drawText_position: [0, 0]},
+        'XX_BLUE.Omori_Save_Load': {file: {format: () => 'FILE'}, level: 'LEVEL', playtime: 'PLAYTIME', location: 'LOCATION'}
+    }[key]);
+    ctx.DataManager.convertNameToLanguage = (_type, label) => label;
+    ctx.StorageManager.isLocalMode = () => true;
+    ctx.Scene_Base = class {loadReservedBitmaps() {}};
+    ctx.Window_OmoriFileInformation = class {};
+    ctx.Window_Base = {_faceWidth: 144, _faceHeight: 144};
+    const manager = source('js/rpg_managers.js');
+    const imageCalls = [];
+    const requestFace = (method, filename) => {
+        if (filename) assert.ok(files.has('img/faces/' + filename + '.png') || ctx.AtlasManager.hasAltasData('img/faces/' + filename + '.png'));
+        imageCalls.push([method, filename]);
+        return {addLoadListener: callback => callback()};
+    };
+    ctx.ImageManager = {reserveFace: filename => requestFace('reserve', filename), reserveSystem() {}, reserveParallax() {},
+        reserveCharacter(filename) {assert.equal(filename, 'Atlas Variant');}, loadSystem: () => ({width: 100, height: 100}),
+        loadFace: filename => requestFace('load', filename)};
+    for (const [code, name] of [[manager, 'DataManager.isThisGameFile'], [manager, 'DataManager.loadSavefileImages'],
+        [plugin, 'Scene_OmoriFile.prototype.loadReservedBitmaps'], [plugin, 'Window_OmoriFileInformation.prototype.refresh']]) {
+        const start = code.indexOf(name + ' = function(');
+        read(code.slice(start, code.indexOf('\n};', start) + 3));
+    }
+    read(source('android/port/language-game.js'));
+    ctx.OmoriLanguageGame.start();
+    for (const [slotId, actorId] of [[1, 1], [2, 5], [3, 1], [4, 1]]) {
+        set(slotId, read(`(() => {
+            const actor = Object.assign(Object.create(Game_Actor.prototype), {_actorId: ${actorId}, _name: 'OMORI',
+                _level: 3, _faceName: 'MISSING_BATTLE_PORTRAIT', _faceIndex: 0, _characterName: 'Atlas Variant', _characterIndex: 0});
+            const map = Object.assign(Object.create(Game_Map.prototype), {_mapId: 96});
+            return JsonEx.stringify({actors: {_data: {${actorId}: actor}}, party: {_actors: [${actorId}]}, map,
+                system: {_playtime: 20000}, variables: new Game_Variables()});
+        })()`));
+        times.set(slotId, 100);
+    }
+    const corrupted = slotPreview('OMORI_ANDROID_QA_MISSING_PORTRAIT');
+    const atlas = slotPreview('Atlas Only');
+    atlas.faces = [['OMORI_ANDROID_QA_MISSING_PORTRAIT', 0], null, ['Atlas Only', 0]];
+    const invalidIndex = slotPreview();
+    invalidIndex.actorData.faceIndex = {toString: null};
+    set(0, JSON.stringify([null, corrupted, corrupted, atlas, invalidIndex]));
+    const info = ctx.DataManager.loadGlobalInfo();
+    const scene = new ctx.Scene_OmoriFile();
+    scene.loadReservedBitmaps();
+    const names = ['01_OMORI_BATTLE', '', 'Atlas Only', '01_OMORI_BATTLE'];
+    const window = new ctx.Window_OmoriFileInformation();
+    window.contents = {clear() {}, fillRect() {}, drawText() {}, blt() {}};
+    window.drawFace = filename => assert.equal(filename, names[window._index]);
+    for (const [index, name] of names.entries()) {
+        const id = index + 1;
+        assert.equal(ctx.DataManager.isThisGameFile(id), true);
+        assert.equal(ctx.DataManager.loadSavefileInfo(id).actorData.faceName, name);
+        window._index = index;
+        window.refresh();
+    }
+    assert.deepEqual(imageCalls, names.map(name => ['reserve', name]).concat(names.map(name => ['load', name])));
+    assert.equal(info[1].actorData.level, 3);
+    assert.equal(info[4].actorData.faceIndex, 0);
+    ctx.DataManager.loadSavefileImages(info[1]);
+    ctx.DataManager.loadSavefileImages(info[3]);
+    assert.deepEqual(imageCalls.slice(8), [['reserve', 'Atlas Only']]);
+    assert.equal(JSON.parse(ctx.StorageManager.load(0))[1].actorData.faceName, corrupted.actorData.faceName);
+});
+
 test('Hangman waits for a durable checkpoint before exiting and accepts controller retry or cancel', () => {
-    const {ctx, read} = fixture();
+    const {ctx, read, set} = fixture();
     const name = 'js/plugins/Omori BlackLetterMenu.js';
     const plugin = transform(name, source(name));
     const begin = plugin.indexOf('Scene_OmoBlackLetterMenu.prototype.startCrash = function()');
     const end = plugin.indexOf('\n};', begin) + 3;
     let input, possible = false, attempts = 0, notices = 0, pops = 0, completed = false;
     Object.assign(ctx, {
-        Scene_OmoBlackLetterMenu: class {}, OmoriLocale: {current: () => 'en'},
+        Scene_OmoBlackLetterMenu: class {},
         Window_Help: class {setText(t) { this.text = t; } hide() { this.hidden = true; }},
         Input: {isTriggered: action => action === input}, SceneManager: {pop: () => pops++},
-        SoundManager: {playBuzzer: () => notices++}, AudioManager: {playBgs() {}},
+        SoundManager: {playBuzzer: () => notices++},
+        AudioManager: {playBgs() {}, saveBgm: () => ({name: 'BGM'}), saveBgs: () => ({name: 'BGS'})},
+        Graphics: {frameCount: 123}, document: {hidden: false},
         $gameSwitches: {value: () => completed, setValue(id, state) { assert.equal(id, 45); completed = state; }}
     });
+    let now = 100;
+    ctx.performance = {now: () => now};
+    ctx.OmoriHost.gameLanguage = () => 'en';
+    ctx.$dataSystem.versionId = 12;
+    read(source('android/port/runtime.js'));
+    read(source('js/rpg_objects.js'));
+    const fixesName = 'js/plugins/GTP_OmoriFixes.js';
+    const fixes = transform(fixesName, source(fixesName));
+    const classEnd = fixes.indexOf('\n\t}', fixes.indexOf('playtime() {', fixes.indexOf('Game_System = class extends Game_System {')));
+    read(fixes.slice(fixes.indexOf('Playtime_Manager = class {'), classEnd + 3));
+    read('$gameSystem = new Game_System(); Playtime_Manager.clear();');
+    now += 1500;
+    ctx.$gameSystem.onBeforeSave();
+    const previous = {...ctx.$gameSystem}, previousAccumulator = ctx.Playtime_Manager.accumulator;
+    set(1, JSON.stringify(previous));
+    set(44, 'earlier checkpoint');
+    now += 2000;
+    ctx.Graphics.frameCount = 245;
     ctx.DataManager.saveGame = id => {
         attempts++;
         assert.equal(id, 44);
         assert.equal(completed, true);
-        return possible;
+        assert.equal(ctx.$gameSystem._framesOnSave, 245);
+        assert.equal(ctx.$gameSystem._saveCount, previous._saveCount + 1);
+        if (!possible) return false;
+        set(id, JSON.stringify(ctx.$gameSystem));
+        return true;
     };
     read(plugin.slice(begin, end));
     const scene = new ctx.Scene_OmoBlackLetterMenu();
@@ -446,10 +554,18 @@ test('Hangman waits for a durable checkpoint before exiting and accepts controll
     assert.equal(queued, 0);
     assert.equal(list.active, false);
     assert.match(scene._checkpointHelp.text, /retry/);
+    assert.deepEqual({...ctx.$gameSystem}, previous);
+    assert.equal(ctx.Playtime_Manager.accumulator, previousAccumulator);
+    assert.equal(ctx.StorageManager.load(44), 'earlier checkpoint');
     input = 'cancel';
     scene.startCrash();
     assert.equal(pops, 1);
     assert.equal(attempts, 1);
+    assert.deepEqual({...ctx.$gameSystem}, previous);
+    ctx.OmoriAndroid.setWindowActive(false);
+    now += 1800;
+    ctx.OmoriAndroid.setWindowActive(true);
+    now += 400;
     possible = true;
     input = 'ok';
     scene.startCrash();
@@ -457,6 +573,12 @@ test('Hangman waits for a durable checkpoint before exiting and accepts controll
     assert.equal(completed, true);
     assert.equal(scene._crashing, true);
     assert.equal(scene._checkpointHelp.hidden, true);
+    const saved = JSON.parse(ctx.StorageManager.load(44));
+    assert.equal(saved._playtime, 3900);
+    assert.equal(saved._framesOnSave, 245);
+    assert.equal(JSON.parse(ctx.StorageManager.load(1))._playtime, 1500);
+    now += 100;
+    assert.equal(ctx.Playtime_Manager.saveTime(), 100);
 });
 
 test('the hidden checkpoint survives a missing global index and is consumed only after starting the map', () => {
@@ -468,8 +590,10 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     const start = plugin.indexOf('var yin_titlecrashload_initialize = Scene_Boot.prototype.start;');
     const end = plugin.indexOf('// Cursor on continue', start);
     let target;
+    let now = 2500;
     Object.assign(ctx, {Scene_Boot: class {start() {} fadeOutAll() {}},
-        $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3}, Graphics: {}});
+        $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3}, Graphics: {},
+        Playtime_Manager: {accumulator: 600, clear() {this.accumulator = now;}}});
     ctx.SceneManager.goto = scene => {target = scene; ctx.SceneManager._nextScene = new scene();};
     ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
     ctx.StorageManager.remove = id => files.delete(id);
@@ -478,9 +602,14 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     assert.equal(target, ctx.Scene_Map);
     assert.equal(files.has(44), true);
     assert.equal(ctx.Graphics.frameCount, 123);
+    assert.equal(ctx.$gameSystem._playtime, 2050); // Older checkpoints may only have the saved frame count.
+    assert.equal(ctx.Playtime_Manager.accumulator, 600);
+    now += 800;
     ctx.SceneManager._nextScene.start();
     assert.equal(files.has(44), false);
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
+    assert.equal(ctx.$gameSystem._playtime, 2050);
+    assert.equal(ctx.Playtime_Manager.accumulator, 3300);
 });
 
 test('checkpoint files never select an ordinary slot or publish menu metadata', () => {
@@ -491,7 +620,7 @@ test('checkpoint files never select an ordinary slot or publish menu metadata', 
         const start = manager.indexOf('DataManager.' + method + ' = function(');
         read(manager.slice(start, manager.indexOf('\n};', start) + 3));
     }
-    const preview = {actorData: {faceName: 'OMORI'}, timestamp: 100};
+    const preview = slotPreview();
     const slots = [null, preview];
     slots[44] = {...preview, timestamp: 900};
     set(0, JSON.stringify(slots));

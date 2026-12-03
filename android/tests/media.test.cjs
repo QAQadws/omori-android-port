@@ -13,6 +13,7 @@ const originalCore = fs.readFileSync(path.join(__dirname, '../..', coreFile), 'u
 const core = transform(coreFile, originalCore);
 const yspScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YSP_VideoPlayer.js'), 'utf8');
 const objects = fs.readFileSync(path.join(__dirname, '../../js/rpg_objects.js'), 'utf8');
+const managers = fs.readFileSync(path.join(__dirname, '../../js/rpg_managers.js'), 'utf8');
 const preloadScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/Aetherflow_PreloadEverything.js'), 'utf8');
 
 function methods(source, begin, end) {
@@ -102,16 +103,26 @@ function game(audioGlobals = {}) {
     const window = {};
     const context = vm.createContext({window, document, Graphics, SceneManager, WebAudio, PIXI,
         Sprite: PIXI.Sprite, Spriteset_Base, Game_Interpreter, ...audioGlobals,
-        setTimeout: callback => scheduled.push(callback)});
+        setTimeout(callback) { scheduled.push(callback); return callback; },
+        clearTimeout(callback) {
+            const index = scheduled.indexOf(callback);
+            if (index >= 0) scheduled.splice(index, 1);
+        }});
     vm.runInContext(yspScript, context);
     context.ysp = window.ysp;
     const player = window.ysp.VideoPlayer;
     SceneManager.changeScene();
     vm.runInContext(methods(core, 'Graphics.playVideo =', 'Graphics.isVideoPlaying ='), context);
-    vm.runInContext(originalCore.slice(originalCore.indexOf('function ResourceHandler() {')), context);
-    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.skipBranch =', 'Game_Interpreter.prototype.currentCommand ='), context);
+    vm.runInContext(core.slice(core.indexOf('function ResourceHandler() {')), context);
+    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.isRunning =', 'Game_Interpreter.prototype.command101 ='), context);
     vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command111 =', 'Game_Interpreter.prototype.command112 ='), context);
+    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command355 =', 'Game_Interpreter.prototype.command356 ='), context);
     if (audioGlobals.AudioManager) {
+        if (audioGlobals.XMLHttpRequest) {
+            vm.runInContext(methods(core, 'function WebAudio() {', 'function Html5Audio() {'), context);
+            vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.updateBgmParameters ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.updateCurrentBgm =', 'AudioManager.fadeOutBgm ='), context);
+        }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
         vm.runInContext(methods(core, 'WebAudio.prototype._onLoad =', 'WebAudio.prototype._readLoopComments ='), context);
     }
@@ -121,7 +132,7 @@ function game(audioGlobals = {}) {
     context.WebAudio._context = audio;
     context.WebAudio._setupEventHandlers();
     audio.calls.length = 0;
-    return {media, document, WebAudio, audio, Graphics, SceneManager, cache, player, scheduled,
+    return {media, document, WebAudio: context.WebAudio, audio, Graphics, SceneManager, cache, player, scheduled, context,
         Game_Interpreter, ResourceHandler: context.ResourceHandler, AudioCache: context.AudioCache};
 }
 
@@ -224,7 +235,7 @@ test('releasing a failed movie cancels its pending retry', () => {
     source.emit('error');
     player.releaseVideo('preloaded.webm');
     const retiredLoads = source.loads;
-    scheduled.shift()();
+    assert.equal(scheduled.length, 0);
     source.emit('error');
     assert.equal(source.loads, retiredLoads);
     assert.equal(ResourceHandler.exists(), false);
@@ -292,11 +303,99 @@ test('leaving a scene cancels the retry of its required movie, even before a spr
     source.emit('error');
     SceneManager.changeScene();
     const retiredLoads = source.loads;
-    scheduled.shift()();
+    assert.equal(scheduled.length, 0);
     source.emit('error');
     assert.equal(source.loads, retiredLoads);
     assert.equal(ResourceHandler.exists(), false);
     assert.equal(player.isReady(), true);
+});
+
+function whiteSpaceEvent(mapName, eventId, page) {
+    const fixture = game();
+    const {context, Game_Interpreter, Graphics, SceneManager} = fixture;
+    const map = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data', mapName), 'utf8'));
+    const list = map.events[eventId].pages[page].list;
+    const tints = [];
+    Graphics.frameCount = 0;
+    SceneManager.isSceneChanging = () => false;
+    SceneManager._scene.startFadeIn = () => {};
+    context.$gameMessage = {isBusy: () => false};
+    context.$gameScreen = {startFadeIn() {}, startTint: (_, duration) => tints.push(duration)};
+    context.AudioManager = {playSe() {}};
+    for (const [first, last] of [[222, 224], [230, 231], [250, 251]]) {
+        vm.runInContext(methods(objects, `Game_Interpreter.prototype.command${first} =`,
+            `Game_Interpreter.prototype.command${last} =`), context);
+    }
+    const interpreter = new Game_Interpreter();
+    Object.assign(interpreter, {_list: list, _index: 4, _frameCount: 0, _freezeChecker: 0, _waitCount: 0, _waitMode: ''});
+    function tick(count = 1, current = interpreter) {
+        for (let frame = 0; frame < count; frame++) {
+            Graphics.frameCount++;
+            if (!SceneManager.stopped && current._index <= 13) current.update();
+        }
+    }
+    return {...fixture, interpreter, tick, tints};
+}
+
+test('the Map005 White Space event keeps its full fade and waits after delayed playback starts', () => {
+    const {interpreter, player, tick, tints} = whiteSpaceEvent('Map005.json', 128, 0);
+    tick(1);
+    const texture = player.loadVideo('whitespace_something.webm');
+    const {source} = texture.baseTexture;
+    texture.baseTexture._onCanPlay();
+    tick(150); // The movie is ready but the platform's play request has not advanced a frame.
+    assert.equal(source.plays, 1);
+    assert.equal(interpreter._index, 9);
+    assert.deepEqual(tints, []);
+    source.currentTime = 1 / 30;
+    tick(1);
+    assert.deepEqual(tints, [1]);
+    tick(39);
+    assert.equal(player.getVideoById(1).texture, texture);
+    tick(60);
+    assert.equal(player.getVideoById(1), undefined);
+    assert.deepEqual(tints, [1, 30, 1]);
+});
+
+test('the Map088 White Space event keeps waiting through failure and resumes its movie after restore', () => {
+    const {Game_Interpreter, interpreter, player, tick, tints, scheduled, Graphics, SceneManager, ResourceHandler} =
+        whiteSpaceEvent('Map088.json', 6, 5);
+    tick(1);
+    const texture = player.loadVideo('whitespace_something.webm');
+    const {source} = texture.baseTexture;
+    source.emit('error');
+    tick(60);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        scheduled.shift()();
+        source.emit('error');
+        tick(60);
+    }
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(Graphics.loadingError, 'movies/whitespace_something.webm');
+    assert.equal(SceneManager.stopped, true);
+    assert.equal(interpreter._index, 9);
+    assert.deepEqual(tints, []);
+
+    ResourceHandler.retry();
+    source.emit('canplay');
+    tick(1);
+    assert.equal(interpreter._index, 9);
+    assert.equal(source.plays, 1);
+
+    const restored = Object.assign(new Game_Interpreter(), JSON.parse(JSON.stringify(interpreter)));
+    SceneManager.changeScene();
+    SceneManager._scene.startFadeIn = () => {};
+    assert.equal(player.getVideoById(1), undefined);
+    tick(1, restored);
+    const restarted = player.getVideoById(1).texture.baseTexture;
+    assert.notEqual(restarted.source, source);
+    assert.equal(restarted.source.plays, 1);
+    restarted._onCanPlay();
+    restarted.source.currentTime = 1 / 30;
+    tick(100, restored);
+    assert.equal(restored._waitMode, '');
+    assert.equal(player.getVideoById(1), undefined);
+    assert.deepEqual(tints, [1, 30, 1]);
 });
 
 test('fullscreen loading failures keep the event waiting until Retry really plays the requested movie', () => {
@@ -430,6 +529,109 @@ test('MV Web Audio retries HTTP and decoder failures and can still play the same
     await Promise.resolve();
 });
 
+function audioEngine() {
+    const requests = [];
+    const decoding = [];
+    class XMLHttpRequest {
+        open(method, url) { this.url = url; }
+        send() { requests.push(this); }
+        abort() { this.aborted = true; this.onerror(); }
+        respond(status) { this.status = status; this.response = new ArrayBuffer(16); this.onload(); }
+    }
+    const AudioManager = {_path: 'audio/', audioFileExt: () => '.ogg', updateBgmParameters() {}, stopBgs() {}, stopMe() {}};
+    const fixture = game({AudioManager, XMLHttpRequest, Decrypter: {hasEncryptedAudio: false},
+        Aetherflow: {Param: {AudioCacheSize: 20_000_000}}, Utils: {generateRuntimeId: () => 1}});
+    const {WebAudio, audio} = fixture;
+    WebAudio._initialized = true;
+    WebAudio.prototype._readLoopComments = function () {};
+    WebAudio.prototype._startPlaying = function () { this._sourceNode = {stop() {}}; };
+    audio.decodeAudioData = (_, done, fail) => { decoding.push({done, fail}); };
+    const pcm = {duration: 90, length: 90 * 44100, numberOfChannels: 2};
+    function play(name) {
+        AudioManager.playBgm({name, volume: 0, pitch: 100, pan: 0});
+        return AudioManager._bgmBuffer;
+    }
+    function failThroughBackoff() {
+        requests.at(-1).respond(404);
+        for (let attempt = 0; attempt < 3; attempt++) {
+            fixture.scheduled.shift()();
+            requests.at(-1).respond(404);
+        }
+    }
+    function cached(name) { return AudioManager._cache.get(`audio/bgm/${name}.ogg`); }
+    return {...fixture, AudioManager, play, cached, requests, decoding, pcm, failThroughBackoff};
+}
+
+test('switching the jukebox BGM cancels backoff, aborts requests, and ignores late decode callbacks', () => {
+    const {AudioManager, play, cached, requests, decoding, pcm, scheduled, SceneManager, ResourceHandler} = audioEngine();
+    const obsolete = play('jb_banshee');
+    requests[0].respond(404);
+    assert.equal(scheduled.length, 1);
+    assert.equal(play('jb_banshee'), obsolete);
+    assert.equal(requests.length, 1);
+    const healthy = play('jb_omniboi');
+    assert.equal(scheduled.length, 0);
+    assert.equal(cached('jb_banshee'), null);
+    requests[1].respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(healthy.isPlaying(), true);
+
+    const fresh = play('jb_banshee');
+    assert.notEqual(fresh, obsolete);
+    assert.equal(play('jb_omniboi'), healthy);
+    assert.equal(requests[2].aborted, true);
+    requests[2].respond(404);
+    const skippedDuringDecode = play('jb_banshee');
+    requests[3].respond(200);
+    assert.equal(play('jb_omniboi'), healthy);
+    const stale = decoding.shift();
+    stale.done(pcm);
+    stale.fail(new Error('Delayed failure'));
+    assert.equal(skippedDuringDecode.isReady(), false);
+    assert.equal(skippedDuringDecode.isPlaying(), false);
+    assert.equal(cached('jb_banshee'), null);
+    assert.equal(healthy.isPlaying(), true);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(scheduled.length, 0);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.notEqual(SceneManager.stopped, true);
+});
+
+test('retiring a queued BGM failure preserves the loading error and Retry for a reserved BGM', () => {
+    const {AudioManager, play, cached, requests, decoding, pcm, Graphics, SceneManager, ResourceHandler, failThroughBackoff} =
+        audioEngine();
+    play('jb_banshee');
+    failThroughBackoff();
+    assert.equal(Graphics.loadingError, 'audio/bgm/jb_banshee.ogg');
+    assert.equal(SceneManager.stopped, true);
+    const reserved = AudioManager.reserveBgm('reserved');
+    failThroughBackoff();
+
+    assert.equal(play('reserved'), reserved);
+    assert.equal(Graphics.loadingError, 'audio/bgm/reserved.ogg');
+    assert.equal(cached('jb_banshee'), null);
+    const healthy = play('jb_omniboi');
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(cached('reserved'), reserved);
+    assert.equal(healthy.isPlaying(), true);
+    assert.equal(AudioManager.isReady(), false);
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(SceneManager.stopped, true);
+
+    ResourceHandler.retry();
+    assert.equal(requests.at(-1).url, 'audio/bgm/reserved.ogg');
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(reserved.isReady(), true);
+    assert.equal(reserved.isPlaying(), false);
+    assert.equal(healthy.isPlaying(), true);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(SceneManager.stopped, false);
+});
+
 test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {
     function WebAudio() { this._loadListeners = []; }
     WebAudio.prototype.isReady = function () { return Boolean(this._buffer); };
@@ -439,6 +641,7 @@ test('decoded jukebox tracks trim idle cache entries without cutting off the cur
         else this._loadListeners.push(() => this.play());
     };
     WebAudio.prototype.stop = function () { this._playing = false; this._loadListeners.length = 0; };
+    WebAudio.prototype._cancelLoad = function () { this._cancelled = true; };
     const AudioManager = {
         _path: 'audio/',
         audioFileExt: () => '.ogg',
@@ -473,7 +676,7 @@ test('decoded jukebox tracks trim idle cache entries without cutting off the cur
     assert.equal(cached('jb_banshee'), null);
     const current = play('jb_slimegirls');
     decode(current, 7_970_440);
-    decode(previousRequest, 8_288_256); // Decoding can finish after the player has skipped the song.
+    assert.equal(previousRequest._cancelled, true);
     assert.equal(cached('jb_omniboi'), null);
     assert.equal(cached('jb_slimegirls'), current);
     assert.equal(AudioManager._cache.get('audio/se/cursor.ogg'), reserved);

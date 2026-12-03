@@ -53,11 +53,28 @@
             if (!Input.isTriggered('ok')) return false;
         }
         const previous = $gameSwitches.value(45);
-        $gameSwitches.setValue(45, true);
-        if (DataManager.saveGame(44)) {
+        const system = $gameSystem;
+        const previousSystem = Object.getOwnPropertyDescriptors(system);
+        const previousAccumulator = Playtime_Manager.accumulator;
+        let saved = false;
+        try {
+            $gameSwitches.setValue(45, true);
+            system.onBeforeSave();
+            saved = DataManager.saveGame(44);
+        } catch (error) {
+            console.warn('Could not write the Hangman checkpoint', error);
+        }
+        if (saved) {
             if (scene._checkpointHelp) scene._checkpointHelp.hide();
             return true;
         }
+        // The normal save hook updates the clock baseline and save counters
+        // before serialization. A retry must still include all elapsed time.
+        for (const key of Object.keys(system)) {
+            if (!Object.prototype.hasOwnProperty.call(previousSystem, key)) delete system[key];
+        }
+        Object.defineProperties(system, previousSystem);
+        Playtime_Manager.accumulator = previousAccumulator;
         $gameSwitches.setValue(45, previous);
         SoundManager.playBuzzer();
         if (!scene._checkpointHelp) {
@@ -71,6 +88,67 @@
             scene.addChild(help);
         }
         return false;
+    }
+
+    const imageAssets = new Map();
+
+    function hasImage(folder, name) {
+        if (typeof name !== 'string' || !name) return false;
+        // Use the same unescaped path as the Android request handler and atlas loader.
+        const path = folder + name + '.png';
+        if (!imageAssets.has(path)) imageAssets.set(path, OmoriHost.exists(path));
+        return imageAssets.get(path) || (window.AtlasManager && AtlasManager.hasAltasData(path));
+    }
+
+    function faceExists(name) {
+        return hasImage('img/faces/', name);
+    }
+
+    function imageIndex(index) {
+        return Number.isInteger(index) && index >= 0 && index < 8;
+    }
+
+    function validPreview(preview, modified) {
+        if (!record(preview) || !Number.isFinite(preview.timestamp) || preview.timestamp < modified) return false;
+        const actor = preview.actorData;
+        const label = value => typeof value === 'string' || Number.isFinite(value);
+        return record(actor) && typeof actor.name === 'string' && label(actor.level) &&
+            (actor.faceName === '' || faceExists(actor.faceName)) && imageIndex(actor.faceIndex) &&
+            label(preview.chapter) && label(preview.location) && typeof preview.playtime === 'string';
+    }
+
+    function availablePreviewImages(preview) {
+        for (const [key, folder] of [['characters', 'img/characters/'], ['faces', 'img/faces/']]) {
+            if (key in preview) {
+                const images = preview[key];
+                preview[key] = Array.isArray(images) ? images.filter(pair =>
+                    Array.isArray(pair) && imageIndex(pair[1]) && hasImage(folder, pair[0])) : [];
+            }
+        }
+        return preview;
+    }
+
+    function recoverActorPreview(actor) {
+        if (!actor) return {name: '', level: 0, faceName: '', faceIndex: 0};
+        let faceName = actor.faceSaveLoad();
+        let faceIndex = actor.faceSaveLoadIndex();
+        if (!faceExists(faceName) || !imageIndex(faceIndex)) {
+            faceName = actor.faceName();
+            faceIndex = actor.faceIndex();
+        }
+        if (!faceExists(faceName) || !imageIndex(faceIndex)) {
+            // An empty filename uses MV's ready, empty bitmap in both the
+            // reservation and drawing paths, keeping the slot selectable.
+            faceName = '';
+            faceIndex = 0;
+        }
+        return {name: actor.name(), level: actor.level, faceName, faceIndex};
+    }
+
+    function savedPlaytime(system) {
+        if (Number.isFinite(system._playtime) && system._playtime >= 0) return system._playtime;
+        return Number.isFinite(system._framesOnSave) && system._framesOnSave > 0
+            ? Math.floor(system._framesOnSave * 1000 / 60) : 0;
     }
 
     function recoverPreview(id, modified) {
@@ -88,16 +166,16 @@
             const data = OmoriHost.readText(key);
             location = data ? JSON.parse(data).displayName : '';
         }
-        const seconds = Math.floor((save.system._playtime || save.system._framesOnSave * 1000 / 60 || 0) / 1000);
+        const seconds = Math.floor(savedPlaytime(save.system) / 1000);
         const playtime = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
             .map(value => String(value).padStart(2, '0')).join(':');
-        return {
+        return availablePreviewImages({
             globalId: DataManager._globalId, title: $dataSystem.gameTitle, timestamp: modified, playtime,
             characters: members.map(member => [member.characterName(), member.characterIndex()]),
             faces: members.map(member => [member.faceName(), member.faceIndex()]),
             worldIndex: save.variables.value(22), chapter: save.variables.value(23), location,
-            actorData: {name: actor.name(), level: actor.level, faceName: actor.faceSaveLoad(), faceIndex: actor.faceSaveLoadIndex()}
-        };
+            actorData: recoverActorPreview(actor)
+        });
     }
 
     function validateSave(contents) {
@@ -244,6 +322,7 @@
                 $gamePlayer.requestMapReload();
             }
             Graphics.frameCount = $gameSystem._framesOnSave || frameCount;
+            $gameSystem._playtime = savedPlaytime($gameSystem);
             SceneManager.goto(Scene_Map);
             checkpoint.scene = SceneManager._nextScene;
             boot._loadSuccess = true;
@@ -296,6 +375,8 @@
             startMap.call(this);
             if (ordinaryLoad && ordinaryLoad.target === this) ordinaryLoad = undefined;
             if (checkpoint && checkpoint.scene === this) {
+                // Clock time spent booting or loading the map is not resumed playtime.
+                Playtime_Manager.clear();
                 checkpoint = undefined;
                 try {
                     StorageManager.remove(44);
@@ -344,8 +425,10 @@
                 const preview = slots[id];
                 // A process can die after the atomic slot replacement but before the index
                 // write. The preview timestamp is generated after the slot was written.
-                if (preview && record(preview.actorData) && typeof preview.actorData.faceName === 'string' &&
-                    !(modified > preview.timestamp)) continue;
+                if (validPreview(preview, modified)) {
+                    availablePreviewImages(preview);
+                    continue;
+                }
                 let entry = recovered.get(id);
                 if (!entry || entry.modified !== modified) {
                     entry = {modified, preview: null};
