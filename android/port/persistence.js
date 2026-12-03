@@ -270,18 +270,24 @@
         };
     }
 
+    function discardFailedMap(manager, scene, previousImages) {
+        // A partly initialized map cannot safely execute its normal terminate hook.
+        if (window.OmoriAndroid) OmoriAndroid.cancelMapLoad(scene);
+        manager._scene = null;
+        manager._sceneStarted = false;
+        if (window.OmoriAndroidMedia) OmoriAndroidMedia.discardScene(scene);
+        discardMapBitmaps(previousImages);
+        scene.detachReservation();
+        ImageManager.clearRequest();
+    }
+
     function abandonCheckpoint(manager, error) {
         const failed = checkpoint;
         checkpoint = undefined;
         console.warn('Could not resume the Hangman checkpoint', error);
         discardMapAudio(failed.previousAudio);
         if (failed.scene && manager._scene === failed.scene) {
-            // A partially created Scene_Map cannot run its normal terminate hook.
-            manager._scene = null;
-            manager._sceneStarted = false;
-            discardMapBitmaps(failed.previousImages);
-            failed.scene.detachReservation();
-            ImageManager.clearRequest();
+            discardFailedMap(manager, failed.scene, failed.previousImages);
         }
         failed.restore();
         Graphics.frameCount = failed.frameCount;
@@ -304,12 +310,7 @@
             failed.source.start();
             failed.source.startFadeIn(failed.source.fadeSpeed(), false);
         } else {
-            // A partly initialized map cannot safely execute its terminate hook.
-            manager._scene = null;
-            manager._sceneStarted = false;
-            discardMapBitmaps(failed.previousImages);
-            failed.target.detachReservation();
-            ImageManager.clearRequest();
+            discardFailedMap(manager, failed.target, failed.previousImages);
             manager.goto(Scene_OmoriFile);
             manager._nextScene.setup(failed.source._canSave, failed.source._canLoad);
         }

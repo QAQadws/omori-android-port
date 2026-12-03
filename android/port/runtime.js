@@ -130,6 +130,15 @@
     const emptyCallEventMap = {events: []};
     let callEventSource;
     let loadedMapId;
+    let mapRequest;
+
+    function cancelMapLoad(scene) {
+        if (!mapRequest || mapRequest.scene !== scene) return;
+        const {retry} = mapRequest;
+        mapRequest = undefined;
+        retry.cancel();
+        Graphics.endLoading();
+    }
 
     function callEventMap(mapId) {
         // The currently published map already contains its own event pages.
@@ -239,7 +248,6 @@
     }
 
     function installMapLoading() {
-        let generation = 0;
         const isDatabaseLoaded = DataManager.isDatabaseLoaded;
         DataManager.isDatabaseLoaded = function () {
             // Boot may restore slot 44 before Scene_Map even starts loading.
@@ -259,7 +267,7 @@
             return tiled;
         }
         DataManager.loadMapData = function (mapId) {
-            const request = ++generation;
+            if (mapRequest) cancelMapLoad(mapRequest.scene);
             const scene = SceneManager._scene;
             if (mapId !== callEventSource) {
                 // A transfer drops the old map's parallel event readers. A menu round trip keeps them cached.
@@ -283,40 +291,44 @@
             Graphics.startLoading();
             const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
             const manager = this;
+            const request = {scene};
             let failure;
             const run = () => load().catch(error => SceneManager.catchException(error));
-            const retry = ResourceHandler.createLoader(key, run, () => {
-                if (request !== generation) {
-                    retry.cancel();
-                } else if (OmoriPersistence.failSaveMap(scene, failure)) {
-                    retry.cancel();
-                    generation++;
-                    Graphics.endLoading();
-                }
+            request.retry = ResourceHandler.createLoader(key, run, () => {
+                if (canContinue() && OmoriPersistence.failSaveMap(scene, failure)) cancelMapLoad(scene);
             });
+            mapRequest = request;
+
+            function canContinue() {
+                if (mapRequest !== request) return false;
+                if (SceneManager._scene === scene) return true;
+                // Save recovery can leave this scene before the asynchronous asset read settles.
+                cancelMapLoad(scene);
+                return false;
+            }
+
             async function load() {
-                if (request !== generation) return;
+                if (!canContinue()) return;
                 let data, tiled;
                 try {
                     [data, tiled] = await Promise.all([readAsset(key).then(JSON.parse), loadTiled(mapId)]);
                     while (pendingTemplates.size) await Promise.all(pendingTemplates.values());
                 } catch (error) {
-                    if (request === generation) {
+                    if (canContinue()) {
                         failure = error;
                         console.error(error);
-                        retry();
+                        request.retry();
                     }
                     return;
                 }
-                // Slot recovery and transfers can start another map before a
-                // previous tileset arrives. Publish one complete map at a time.
-                if (request !== generation) return;
+                if (!canContinue()) return;
                 window.$dataMap = data;
                 manager._tempTiledData = tiled;
                 manager.onLoad(data);
                 loadedMapId = mapId;
                 manager._tiledLoaded = true;
                 manager._mapLoader = true;
+                mapRequest = undefined;
                 Graphics.endLoading();
             }
             return run();
@@ -415,5 +427,5 @@
         });
     }
 
-    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap, playtimeNow, setWindowActive };
+    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap, cancelMapLoad, playtimeNow, setWindowActive };
 })();

@@ -11,26 +11,40 @@ import android.webkit.WebView;
 
 import org.json.JSONObject;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 
 /** Translates Android game controller events before WebView's keyboard fallback. */
 final class GameControllerInput implements InputManager.InputDeviceListener {
     private final WebView game;
     private final InputManager manager;
     private final SparseArray<Pad> pads = new SparseArray<>();
+    private final Map<String, Pad> suspendedPads = new HashMap<>();
+    private boolean windowActive;
 
     private static final class Pad {
         final int id;
         final String quotedName;
+        final String descriptor;
         final SparseIntArray heldKeys = new SparseIntArray();
         int keys, motion, x, y;
+        int suppressedMotion, suppressedX, suppressedY;
 
         Pad(InputEvent event) {
             id = event.getDeviceId();
             InputDevice device = event.getDevice();
+            descriptor = device == null ? null : device.getDescriptor();
             String name = device == null ? "Android gamepad" : String.format(Locale.ROOT,
                     "%s (Vendor: %04x Product: %04x)", device.getName(), device.getVendorId(), device.getProductId());
             quotedName = JSONObject.quote(name);
+        }
+
+        void suspendMotion() {
+            suppressedMotion |= motion;
+            if (x != 0) suppressedX = x;
+            if (y != 0) suppressedY = y;
+            motion = x = y = 0;
         }
     }
 
@@ -50,6 +64,12 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         Pad current = pads.get(event.getDeviceId());
         if (current == null) {
             current = new Pad(event);
+            Pad suspended = suspendedPads.remove(current.descriptor);
+            if (suspended != null) {
+                current.suppressedMotion = suspended.suppressedMotion;
+                current.suppressedX = suspended.suppressedX;
+                current.suppressedY = suspended.suppressedY;
+            }
             pads.put(current.id, current);
         }
         return current;
@@ -67,6 +87,7 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         if (bits == 0) return false;
         if (!event.isFromSource(InputDevice.SOURCE_GAMEPAD) && !event.isFromSource(InputDevice.SOURCE_JOYSTICK)
                 && !KeyEvent.isGamepadButton(code) && !isController(event.getDevice())) return false;
+        if (!windowActive) return true;
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE ||
                 (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() != 0)) return true;
         Pad current = pad(event);
@@ -132,10 +153,11 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
 
     boolean motion(MotionEvent event) {
         if (!event.isFromSource(InputDevice.SOURCE_JOYSTICK) && !event.isFromSource(InputDevice.SOURCE_GAMEPAD)) return false;
+        if (!windowActive) return true;
         if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
             Pad current = pads.get(event.getDeviceId());
             if (current != null) {
-                current.motion = current.x = current.y = 0;
+                current.suspendMotion();
                 send(current);
             }
             return true;
@@ -156,6 +178,14 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
                 motion |= 1 << 6;
             if (Math.max(axis(event, MotionEvent.AXIS_RTRIGGER, h), axis(event, MotionEvent.AXIS_GAS, h)) > 0.5f)
                 motion |= 1 << 7;
+            // Android reports all axes even when only an unused stick changed.
+            // Ignore motion held across focus loss until it is released or reversed.
+            current.suppressedMotion &= motion;
+            motion &= ~current.suppressedMotion;
+            if (x == current.suppressedX) x = 0;
+            else current.suppressedX = 0;
+            if (y == current.suppressedY) y = 0;
+            else current.suppressedY = 0;
             boolean changed = (current.keys | current.motion) != (current.keys | motion)
                     || current.x != x || current.y != y;
             current.motion = motion;
@@ -167,11 +197,24 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
     }
 
     void resend() {
+        if (!windowActive) return;
         for (int i = 0; i < pads.size(); i++) send(pads.valueAt(i));
     }
 
-    void clear() {
-        if (pads.size() == 0) return;
+    void setWindowActive(boolean active) {
+        if (windowActive == active) return;
+        windowActive = active;
+        if (active) return;
+        // Android may remove and re-add a controller while moving input focus.
+        // A stable descriptor lets the next registration inherit the held motion.
+        suspendedPads.clear();
+        for (int i = 0; i < pads.size(); i++) {
+            Pad pad = pads.valueAt(i);
+            pad.suspendMotion();
+            if (pad.descriptor != null && (pad.suppressedMotion != 0 || pad.suppressedX != 0 || pad.suppressedY != 0)) {
+                suspendedPads.put(pad.descriptor, pad);
+            }
+        }
         pads.clear();
         game.evaluateJavascript("window.OmoriGamepad && OmoriGamepad.clearNativePads()", null);
     }

@@ -668,6 +668,37 @@ test('replacing a sprite ID and changing scenes unload old movies while keeping 
     assert.equal(player.loadVideo('next-battle.webm'), preload);
 });
 
+test('abandoning an unfinished loaded map retires its movies even after detaching the scene', () => {
+    const {media, Graphics, player, SceneManager, scheduled, tick} =
+        spriteMovieEvent('Map306.json', 2, 1, {start: 150, end: 153});
+    const shared = player.loadVideo('Good End Credits Draft 5.webm');
+    SceneManager.changeScene();
+    const failed = SceneManager._scene;
+    const unneeded = player.loadVideo('Bad End Credits Draft 4.webm');
+
+    tick(1); // The Stump event starts its cutscene before the map update finishes.
+    const sprite = player.getVideoById(1);
+    const source = sprite.texture.baseTexture.source;
+    assert.equal(source.paused, false);
+    source.emit('error');
+    assert.equal(scheduled.length, 1);
+    Graphics.playVideo('movies/final_duet.webm');
+    Graphics._onVideoLoad();
+    assert.equal(Graphics._video.paused, false);
+
+    SceneManager._scene = null; // Save rollback bypasses the partially initialized scene's terminate hook.
+    media.discardScene(failed);
+    SceneManager.changeScene();
+    assert.equal(player.getVideoById(1), undefined);
+    assert.equal(sprite._destroyed, true);
+    assert.equal(scheduled.length, 0);
+    assert.equal(unneeded.baseTexture, null);
+    assert.equal(Graphics._video.src, undefined);
+    assert.equal(Graphics._video.paused, true);
+    assert.equal(Graphics.isVideoPlaying(), false);
+    assert.equal(player.loadVideo('Good End Credits Draft 5.webm'), shared);
+});
+
 test('MV Web Audio retries HTTP and decoder failures and can still play the same buffer', async () => {
     const requests = [];
     let rejectDecode = true;

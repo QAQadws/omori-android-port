@@ -263,14 +263,14 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) fullscreen();
-        else if (controllers != null) controllers.clear();
         sendWindowState();
     }
 
     private void sendWindowState() {
         if (game == null) return;
-        game.evaluateJavascript("window.OmoriAndroid && OmoriAndroid.setWindowActive("
-                + (resumed && hasWindowFocus()) + ")", null);
+        boolean active = resumed && hasWindowFocus();
+        if (controllers != null) controllers.setWindowActive(active);
+        game.evaluateJavascript("window.OmoriAndroid && OmoriAndroid.setWindowActive(" + active + ")", null);
     }
 
     @Override
@@ -294,7 +294,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         resumed = false;
-        if (controllers != null) controllers.clear();
         sendWindowState();
         if (game != null) {
             game.onPause();

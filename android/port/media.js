@@ -11,6 +11,8 @@
     const requestedVideos = new WeakSet();
     const loadsByName = new Map();
     const loadsBySource = new WeakMap();
+    const spriteScenes = new WeakMap();
+    const preloadsByScene = new WeakMap();
     let fullscreen;
 
     function isWindowActive() { return windowActive && !document.hidden; }
@@ -222,6 +224,13 @@
         const load = watchLoad(source, 'movies/' + name, () => source.load(), () => { base.hasLoaded = false; }, false);
         const clip = {name, texture, source, users: new Set(), load, dispose};
         loadsByName.set(name, clip);
+        const scene = SceneManager._scene;
+        let preloads;
+        if (scene) {
+            if (!preloadsByScene.has(scene)) preloadsByScene.set(scene, new Set());
+            preloads = preloadsByScene.get(scene);
+            preloads.add(clip);
+        }
 
         function ready() {
             if (!load.ready()) return;
@@ -235,6 +244,7 @@
             source.removeEventListener('canplay', ready);
             source.removeEventListener('canplaythrough', ready);
             loadsByName.delete(name);
+            if (preloads) preloads.delete(clip);
         }
 
         // Chromium can dispatch the error on the <source> child or on the video itself.
@@ -318,7 +328,6 @@
         const setLoopById = player.setLoopById;
         const clipsBySprite = new WeakMap();
         const playingSprites = new WeakSet();
-        const spriteScenes = new WeakMap();
 
         function requireClip(clip) {
             clip.requestedBy = SceneManager._scene;
@@ -417,17 +426,27 @@
                     // Map and battle transitions may rely on a shared preload. The title ends that session.
                     const returnedToTitle = typeof Scene_OmoriTitleScreen !== 'undefined' &&
                         this._scene instanceof Scene_OmoriTitleScreen;
-                    for (const [id, video] of Object.entries(player.getVideoMap())) {
-                        if (spriteScenes.get(video) === previous) player.stopVideoById(id);
-                    }
-                    for (const clip of loadsByName.values()) {
-                        if (clip.users.size === 0 && (clip.requestedBy === previous ||
-                                (returnedToTitle && !clip.requestedBy))) player.releaseVideo(clip.name);
-                    }
-                    if (fullscreen && fullscreen.scene === previous) endFullscreen(Graphics);
+                    releaseSceneMovies(previous, returnedToTitle ? new Set(loadsByName.values()) : undefined);
                 }
             }
         };
+    }
+
+    function releaseSceneMovies(scene, unusedPreloads) {
+        const player = ysp.VideoPlayer;
+        for (const [id, video] of Object.entries(player.getVideoMap())) {
+            if (spriteScenes.get(video) === scene) player.stopVideoById(id);
+        }
+        for (const clip of loadsByName.values()) {
+            if (clip.users.size === 0 && (clip.requestedBy === scene ||
+                    (!clip.requestedBy && unusedPreloads && unusedPreloads.has(clip)))) player.releaseVideo(clip.name);
+        }
+        if (fullscreen && fullscreen.scene === scene) endFullscreen(Graphics);
+    }
+
+    function discardScene(scene) {
+        // Save recovery detaches an unfinished scene before the usual transition can see it.
+        releaseSceneMovies(scene, preloadsByScene.get(scene));
     }
 
     function endFullscreen(graphics) {
@@ -520,5 +539,5 @@
         sync();
     }
 
-    window.OmoriAndroidMedia = {install, setEditing, setWindowActive};
+    window.OmoriAndroidMedia = {install, setEditing, setWindowActive, discardScene};
 })();

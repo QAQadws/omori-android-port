@@ -41,7 +41,7 @@ function game(options = {}) {
             stop() {this._stopped = true;}, resume() {this._stopped = false;}
         }, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
-        ResourceHandler: {createLoader: () => noop},
+        ResourceHandler: {createLoader: () => Object.assign(() => {}, {cancel: noop})},
         StorageManager: {localFilePath: id => '/save/file' + id + '.rpgsave'},
         DataManager: {
             isDatabaseLoaded: () => true,
@@ -443,6 +443,7 @@ test('a transient map error retries, and a superseded retry cannot replace the d
     });
     const pending = [], shown = [];
     ctx.setTimeout = retry => pending.push(retry);
+    ctx.clearTimeout = noop;
     ctx.SceneManager.stop = () => { ctx.SceneManager._stopped = true; };
     ctx.SceneManager.resume = () => { ctx.SceneManager._stopped = false; };
     ctx.Graphics.printLoadingError = url => shown.push(url);
@@ -470,6 +471,35 @@ test('a transient map error retries, and a superseded retry cannot replace the d
     await ctx.DataManager.loadMapData(2);
     await pending.shift()();
     assert.deepEqual(loaded, [1, 2]);
+});
+
+test('late map responses cannot publish data or schedule retries after the loading scene is abandoned', async () => {
+    for (const outcome of [response({id: 132}), {ok: false, status: 503}]) {
+        let settle;
+        const {ctx, loaded, errors} = game({fetch: () => new Promise(resolve => {settle = resolve;})});
+        const liveMap = {id: 92};
+        const liveTiles = {layers: []};
+        let cancelled = 0, retried = 0, stoppedLoading = 0;
+        ctx.ResourceHandler.createLoader = () => Object.assign(() => {retried++;}, {cancel() {cancelled++;}});
+        ctx.Graphics.endLoading = () => {stoppedLoading++;};
+        ctx.SceneManager._scene = {name: 'loaded save'};
+        const abandoned = ctx.DataManager.loadMapData(132);
+
+        // An independently failed asset can unwind the load while this request is still in flight.
+        ctx.SceneManager._scene = {name: 'file menu'};
+        ctx.$dataMap = liveMap;
+        ctx.DataManager._tempTiledData = liveTiles;
+        settle(outcome);
+        await abandoned;
+
+        assert.equal(ctx.$dataMap, liveMap);
+        assert.equal(ctx.DataManager._tempTiledData, liveTiles);
+        assert.deepEqual(loaded, []);
+        assert.deepEqual(errors, []);
+        assert.equal(retried, 0);
+        assert.equal(cancelled, 1);
+        assert.equal(stoppedLoading, 1);
+    }
 });
 
 test('exhausted save-map retries leave the engine available when persistence can recover', async () => {

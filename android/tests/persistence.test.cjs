@@ -407,12 +407,32 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     assert.throws(() => ctx.SceneManager.catchException(Error('other error')), /other error/);
 });
 
-test('a saved child event failing during the first map update restores the previous session', () => {
+test('a saved child event failing during the first map update discards its movie and restores the previous session', () => {
     const {ctx, files, read, liveParty} = ordinaryLoadFixture();
     const objects = source('js/rpg_objects.js');
-    const start = objects.indexOf('Game_Interpreter.prototype.updateChild = function() {');
-    read('function Game_Interpreter() {}\n' + objects.slice(start, objects.indexOf('\n};', start) + 3));
-    ctx.Scene_Map.prototype.update = function () { this.interpreter.updateChild(); };
+    read('function Game_Interpreter() {}\n' + ['updateChild', 'command355', 'currentCommand', 'nextEventCode'].map(method => {
+        const start = objects.indexOf('Game_Interpreter.prototype.' + method + ' = function(');
+        return objects.slice(start, objects.indexOf('\n};', start) + 3);
+    }).join('\n'));
+    const pages = JSON.parse(source('data/Map005.json')).events[128].pages;
+    const list = pages.find(page => page.list.some(command => command.code === 355 &&
+        command.parameters[0].includes("newVideo('whitespace_something.webm'"))).list;
+    const movieIndex = list.findIndex(command => command.code === 355 &&
+        command.parameters[0].includes("newVideo('whitespace_something.webm'"));
+    const playing = new Map(), discarded = [], cancelled = [];
+    ctx.OmoriAndroid = {cancelMapLoad(scene) {cancelled.push(scene);}};
+    ctx.ysp = {VideoPlayer: {
+        newVideo(name, id) {playing.set(id, {name, scene: ctx.SceneManager._scene});},
+        playVideoById(id) {playing.get(id).playing = true;}
+    }};
+    ctx.OmoriAndroidMedia = {discardScene(scene) {
+        discarded.push(scene);
+        for (const [id, movie] of playing) if (movie.scene === scene) playing.delete(id);
+    }};
+    ctx.Scene_Map.prototype.update = function () {
+        if (this.intro) this.intro.command355();
+        this.interpreter.updateChild();
+    };
     ctx.OmoriPersistence.install();
 
     function enterSavedMap() {
@@ -428,10 +448,19 @@ test('a saved child event failing during the first map update restores the previ
     }
 
     const broken = enterSavedMap();
+    broken.intro = new ctx.Game_Interpreter();
+    broken.intro._list = list;
+    broken.intro._index = movieIndex;
     broken.interpreter._childInterpreter = {};
-    try { broken.update(); } catch (error) { ctx.SceneManager.catchException(error); }
+    try { broken.update(); } catch (error) {
+        assert.deepEqual(playing.get(1), {name: 'whitespace_something.webm', scene: broken, playing: true});
+        ctx.SceneManager.catchException(error);
+    }
     assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
     assert.equal(broken.released, true);
+    assert.deepEqual(cancelled, [broken]);
+    assert.deepEqual(discarded, [broken]);
+    assert.equal(playing.size, 0);
     assert.equal(ctx.$gameParty, liveParty);
     assert.equal(files.get(2), 'original bytes');
 
