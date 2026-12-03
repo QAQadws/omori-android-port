@@ -114,6 +114,107 @@ test('failing to load a damaged slot preserves the session that opened Continue'
     assert.equal(manager._lastAccessedId, 3);
 });
 
+test('MV and OMORI restore playable slots, reject damaged game objects and preserve quest data on failure', () => {
+    const {ctx, read, files, set} = fixture();
+    ctx.$dataSystem = JSON.parse(source('data/System.json'));
+    ctx.PluginManager = {parameters: () => ({})};
+    ctx.Utils = {isOptionValid: () => false};
+    ctx.ImageManager = {isObjectCharacter: () => false};
+    ctx.Graphics = {frameCount: 1};
+    ctx.console.error = () => {};
+    ctx.OmoriHost.exists = key => fs.existsSync(path.join(root, key));
+    ctx.StorageManager.isLocalMode = () => true;
+    ctx.StorageManager.remove = id => files.delete(id);
+    const managers = source('js/rpg_managers.js');
+    const core = source('js/rpg_core.js');
+    read(core.slice(core.indexOf('function JsonEx()'), core.indexOf('function Decrypter()')));
+    read(source('js/rpg_objects.js'));
+    for (const name of ['createGameObjects', 'makeSaveContents', 'extractSaveContents', 'loadGame', 'isThisGameFile']) {
+        const start = managers.indexOf('DataManager.' + name + ' = function(');
+        read(managers.slice(start, managers.indexOf('\n};', start) + 3));
+    }
+    read(source('js/plugins/Liquid_EventData.js'));
+    const filters = source('js/plugins/FilterController.js');
+    read(filters.slice(filters.indexOf('var extractSaveContents = DataManager.'), filters.indexOf('function strMapToArray')));
+    const tremble = source('js/plugins/fuku_EventTremble.js');
+    read(tremble.slice(tremble.indexOf('var dm_extractSaveContents='), tremble.indexOf('var hook_screenX')));
+    const fixes = 'js/plugins/GTP_OmoriFixes.js';
+    const plugin = transform(fixes, source(fixes));
+    const load = plugin.slice(plugin.indexOf('static loadGameWithoutRescue('), plugin.indexOf('static setupNewGame()'));
+    read('DataManager.loadGameWithoutRescue = function ' + load.replace('static ', ''));
+    read(plugin.slice(plugin.indexOf('_old_loadGameWithoutRescue ='), plugin.indexOf('DataManager.loadSavefileInfo = function (savefileId)')));
+    read('Game_System.prototype.initMessageFontSettings = function() {};');
+    ctx.OmoriPersistence.install();
+    read(`DataManager.createGameObjects();
+        $gameMap._mapId = 99;
+        $gameMap._events[6] = Object.assign(Object.create(Game_Event.prototype), {_mapId: 99, _eventId: 6});
+        $gameSystem._versionId = $dataSystem.versionId;
+        $gameSystem._framesOnSave = 123;
+        $gameVariables.setValue(16, 6);
+        $eventData.addCategory('eventcon');
+        $eventData.setValueExt('eventcon', 99, 6, ['quest', 1]);`);
+    const saved = read('JsonEx.stringify(DataManager.makeSaveContents())');
+    const preview = {timestamp: 100, actorData: {faceName: 'OMORI'}};
+    set(0, JSON.stringify([null, preview, preview]));
+    set(1, saved);
+    ctx.DataManager._lastAccessedId = 2;
+    read("$eventData.setValueExt('eventcon', 99, 6, ['quest', 2]);");
+    const live = [ctx.$gameParty, ctx.$gamePlayer, ctx.$gameMap, ctx.$eventData];
+    const broken = JSON.parse(saved);
+    delete broken.player;
+    set(44, JSON.stringify(broken));
+    const checkpoint = files.get(44);
+    const yin = transform('js/plugins/YIN_OmoriFixes.js', source('js/plugins/YIN_OmoriFixes.js'));
+    let target;
+    ctx.Scene_Boot = class {start() {target = 'title';} fadeOutAll() {}};
+    ctx.SceneManager = {goto: scene => {target = scene;}};
+    read(yin.slice(yin.indexOf('var yin_titlecrashload_initialize ='), yin.indexOf('// Cursor on continue')));
+    new ctx.Scene_Boot().start();
+    assert.equal(target, 'title');
+    assert.equal(files.get(44), checkpoint);
+    for (const damage of [
+        () => '{',
+        data => { delete data.player; },
+        data => { data.map._mapId = 9999; },
+        data => { data.map._events['@a'][6] = {}; },
+        data => { data.player._followers = null; },
+        data => { data.eventData = {}; },
+        data => { data._map_filterConArray = 12; } // An alias throws after replacing the globals.
+    ]) {
+        const contents = JSON.parse(saved);
+        set(2, damage(contents) || JSON.stringify(contents));
+        assert.equal(ctx.DataManager.loadGame(2), false);
+        assert.equal(ctx.DataManager._lastAccessedId, 2);
+        [ctx.$gameParty, ctx.$gamePlayer, ctx.$gameMap, ctx.$eventData].forEach((object, i) => assert.equal(object, live[i]));
+        assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 2);
+    }
+    assert.equal(ctx.DataManager.loadGame(1), true);
+    assert.equal(ctx.$gamePlayer.isTransferring(), false);
+    assert.equal(ctx.$gameMap.event(6).eventId(), 6);
+    assert.equal(ctx.$gameVariables.value(16), 6);
+    assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
+    const legacy = JSON.parse(saved);
+    delete legacy.eventData;
+    delete legacy.selfVariables;
+    // A save written before a pending transfer finishes has no active map yet.
+    legacy.map._mapId = 0;
+    legacy.player._transferring = true;
+    legacy.player._newMapId = 99;
+    set(2, JSON.stringify(legacy));
+    assert.equal(ctx.DataManager.loadGame(2), true);
+    assert.equal(ctx.$gamePlayer.newMapId(), 99);
+    assert.equal(ctx.$eventData.hasCategory('eventcon'), false);
+    assert.equal(ctx.$gameSelfVariables.value([99, 6]), 0);
+    set(44, saved);
+    new ctx.Scene_Boot().start();
+    assert.equal(target, ctx.Scene_Map);
+    assert.equal(ctx.Graphics.frameCount, 123);
+    assert.ok(files.has(44));
+    new target().start();
+    assert.ok(!files.has(44));
+    assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
+});
+
 test('a settings write failure leaves the original language and document active until a retry succeeds', () => {
     const {ctx, read, full} = fixture();
     const selected = [], reloads = [];

@@ -48,6 +48,19 @@ test('English packaging preserves dialogue and supplies all menu fields used by 
     assert.deepEqual(ui.Omori_Title_Screen.commands, ['NEW GAME', 'CONTINUE', 'OPTIONS']);
     assert.deepEqual(ui.Omori_Mainmenu_Sceneoptions.commands, ['GENERAL', 'AUDIO', 'CONTROLS', 'SYSTEM']);
     assert.equal(ui.Omori_Battle_System.hold, 'HELD: x%1');
+    const mapPlugin = 'js/plugins/Omori BlackLetterMap.js';
+    const map = adaptGameLanguage(mapPlugin, fs.readFileSync(path.join(project, mapPlugin), 'utf8'));
+    const name = map.match(/^\s*var name = (\$gameSwitches\.value\(data\.nameSwitchId\)[^\r\n]+)/m)[1];
+    const regions = Array.from(map.matchAll(/^\s*\{name: '([^']+)'[^\r\n]+?nameSwitchId: (\d+)/gm),
+        ([, name, id]) => ({name, nameSwitchId: Number(id)}));
+    const names = (language, discovered) => regions.map(data => vm.runInNewContext(name, {data,
+        LanguageManager: {_language: language, getMessageData: key => ui[key.split('.')[1]]},
+        $gameSwitches: {value: id => discovered.includes(id)}}));
+    const allRegions = [30, 31, 32, 33, 34, 35, 36];
+    assert.deepEqual(names('en', allRegions), ['PYREFLY FOREST', 'PINWHEEL FOREST', 'SPROUT MOLE TOWN',
+        'VAST FOREST', 'DEEP WELL', 'ORANGE OASIS', 'OTHERWORLD']);
+    assert.deepEqual(names('sc', allRegions), ['焚火虫森林', '风车森林', '树苗鼹鼠村', '辽阔森林', '深井', '橙子绿洲', '异世界']);
+    assert.deepEqual(names('en', [33]), ['???', '???', '???', 'VAST FOREST', '???', '???', '???']);
     assert.equal(ui.Quest_Names.LostBall, "BERLY'S LOST BALL");
     assert.equal(ui.World_Currency_Unit.clams, 'CLAMS');
     assert.equal(system.plugins.optionsMenu.buttonHints.confirm, 'CONFIRM');

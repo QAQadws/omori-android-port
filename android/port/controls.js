@@ -173,16 +173,30 @@
 
     function installGameTouches() {
         if (!window.TouchInput) return;
-        const start = TouchInput._onTouchStart;
-        TouchInput._onTouchStart = function (event) {
-            // TouchEvent.touches includes contacts that started on the controller,
-            // even when the new touch is dispatched directly to the game canvas.
-            const onGame = touch => !controls.contains(touch.target);
-            const touches = Array.from(event.touches).filter(onGame);
-            if (touches.length === event.touches.length) return start.call(this, event);
-            return start.call(this, {touches, changedTouches: Array.from(event.changedTouches).filter(onGame),
-                preventDefault: () => event.preventDefault()});
-        };
+        const fingers = new Set();
+        for (const phase of ['Start', 'Move', 'End', 'Cancel']) {
+            const name = '_onTouch' + phase;
+            const handle = TouchInput[name];
+            TouchInput[name] = function (event) {
+                // MV's cancel gesture counts all fingers on the document. A finger
+                // that began on a black bar or an overlay stays out for its lifetime.
+                const changed = Array.from(event.changedTouches).filter(touch => {
+                    if (phase === 'Start') {
+                        const x = Graphics.pageToCanvasX(touch.pageX), y = Graphics.pageToCanvasY(touch.pageY);
+                        if (!controls.contains(touch.target) && Graphics.isInsideCanvas(x, y)) fingers.add(touch.identifier);
+                        else fingers.delete(touch.identifier);
+                    }
+                    return fingers.has(touch.identifier);
+                });
+                if (!changed.length) return;
+                const touches = Array.from(event.touches).filter(touch => fingers.has(touch.identifier));
+                if (phase === 'End' || phase === 'Cancel') changed.forEach(touch => fingers.delete(touch.identifier));
+                return handle.call(this, {touches, changedTouches: changed, preventDefault: () => event.preventDefault()});
+            };
+        }
+        const clear = TouchInput.clear;
+        TouchInput.clear = function () { fingers.clear(); return clear.call(this); };
+        window.addEventListener('blur', () => TouchInput.clear());
         const pointerDown = TouchInput._onPointerDown;
         TouchInput._onPointerDown = function (event) {
             // MV's legacy Edge fallback interprets any secondary pointer as Cancel.

@@ -4,6 +4,7 @@
     const limits = new WeakMap();
     const sheets = new WeakMap();
     const pieces = new WeakMap();
+    const subtreeUsers = new WeakMap();
     const renderSprite = Sprite.prototype._renderWebGL;
 
     function sheetFor(base, limit) {
@@ -123,10 +124,41 @@
         }
     }
 
+    function subtreeRemoved() {
+        // An earlier "removed" listener can already have destroyed the sprite.
+        const users = subtreeUsers.get(this);
+        if (users) for (const sprite of users) release(sprite);
+    }
+
+    function watchRemoval(sprite) {
+        const ancestors = [];
+        // MV detaches an animation or an entire spriteset without destroying
+        // its children. Pixi emits "removed" on the subtree root only.
+        for (let node = sprite; node; node = node.parent) {
+            let users = subtreeUsers.get(node);
+            if (!users) {
+                users = new Set();
+                subtreeUsers.set(node, users);
+                node.on('removed', subtreeRemoved);
+            }
+            users.add(sprite);
+            ancestors.push(node);
+        }
+        return ancestors;
+    }
+
     function release(parent) {
         const pool = pieces.get(parent);
         if (!pool) return;
         pieces.delete(parent);
+        for (const node of pool.ancestors) {
+            const users = subtreeUsers.get(node);
+            users.delete(parent);
+            if (!users.size) {
+                node.off('removed', subtreeRemoved);
+                subtreeUsers.delete(node);
+            }
+        }
         for (const sprite of pool.sprites) {
             sprite.parent = null;
             sprite.destroy({texture: true}); // Other actors may still use the same baseTexture.
@@ -162,7 +194,7 @@
             let pool = pieces.get(this);
             if (!pool || pool.sheet !== sheet) {
                 if (pool) release(this);
-                pool = {sheet, sprites: []};
+                pool = {sheet, sprites: [], ancestors: watchRemoval(this)};
                 pieces.set(this, pool);
                 sheet.users++;
             }

@@ -97,6 +97,34 @@
         };
     }
 
+    function validateSave(contents) {
+        const types = {
+            system: Game_System, screen: Game_Screen, timer: Game_Timer, switches: Game_Switches,
+            variables: Game_Variables, selfSwitches: Game_SelfSwitches, actors: Game_Actors,
+            party: Game_Party, map: Game_Map, player: Game_Player
+        };
+        for (const key of Object.keys(types)) {
+            if (!contents || !(contents[key] instanceof types[key])) throw new Error('Invalid save object: ' + key);
+        }
+        // Older saves may predate these additions. Keep explicitly damaged values detectable.
+        if (!('selfVariables' in contents)) contents.selfVariables = new Game_SelfVariables();
+        if (!('eventData' in contents)) contents.eventData = new Game_EventData();
+        if (!(contents.selfVariables instanceof Game_SelfVariables) || !record(contents.selfVariables._data) ||
+            !(contents.eventData instanceof Game_EventData) || !record(contents.eventData._data) ||
+            !record(contents.selfSwitches._data) || !Array.isArray(contents.switches._data) ||
+            !Array.isArray(contents.variables._data) || !Array.isArray(contents.actors._data) ||
+            !Array.isArray(contents.party._actors) || !Array.isArray(contents.map._events) ||
+            contents.map._events.some(event => event != null && !(event instanceof Game_Event)) ||
+            !(contents.map._interpreter instanceof Game_Interpreter) ||
+            !(contents.player._followers instanceof Game_Followers) || !Array.isArray(contents.player._followers._data)) {
+            throw new Error('Invalid game data in save');
+        }
+        const id = contents.player.isTransferring() ? contents.player.newMapId() : contents.map.mapId();
+        if (!Number.isInteger(id) || id < 1 || !OmoriHost.exists('data/Map' + String(id).padStart(3, '0') + '.json')) {
+            throw new Error('Invalid map in save: ' + id);
+        }
+    }
+
     function install() {
         ConfigManager.load = function () {
             const config = readJson(-1);
@@ -137,9 +165,14 @@
 
         // OMORI creates replacement game objects before decoding the selected slot.
         // On a failed load, returning to the map must resume the original session.
+        const extract = DataManager.extractSaveContents;
+        DataManager.extractSaveContents = function (contents) {
+            validateSave(contents);
+            return extract.call(this, contents);
+        };
         const loadGame = DataManager.loadGame;
         DataManager.loadGame = function (id) {
-            const live = Object.keys(window).filter(name => /^\$game[A-Z]/.test(name))
+            const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
                 .map(name => [name, window[name]]);
             const previousId = this._lastAccessedId;
             let loaded = false;

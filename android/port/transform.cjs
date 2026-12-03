@@ -38,12 +38,44 @@ function adaptFrameTiming(source) {
         ` + source.slice(end);
 }
 
+function adaptAudioLoading(source) {
+    const start = source.indexOf('WebAudio.prototype._load = function(url) {');
+    const end = source.indexOf('WebAudio.prototype._startPlaying =', start);
+    if (start < 0 || end < 0) throw new Error('Android port could not locate the MV audio loader');
+    let audio = source.slice(start, end);
+    const newline = audio.includes('\r\n') ? '\r\n' : '\n';
+    // WebView reports HTTP failures through onload. Use the same engine retry as network errors.
+    audio = replaceRequired(audio, 'if (xhr.status < 400) {',
+        'if (xhr.status < 200 || xhr.status >= 300 || !xhr.response) return xhr.onerror();\n            try {');
+    audio = replaceRequired(audio, 'this._onXhrLoad(xhr);',
+        'this._onXhrLoad(xhr);\n            } catch (error) {\n                xhr.onerror();');
+    // The decoder can also fail after a successful request. Reset loop data on each attempt.
+    audio = replaceRequired(audio, 'this._readLoopComments(new Uint8Array(array));',
+        'this._loopStart = this._loopLength = this._sampleRate = 0;\n    this._readLoopComments(new Uint8Array(array));');
+    audio = replaceRequired(audio, '        this._buffer = buffer;',
+        '        this._hasError = false;\n        this._buffer = buffer;');
+    audio = replaceRequired(audio, 'WebAudio._context.decodeAudioData(array, function(buffer) {',
+        'var decoding = WebAudio._context.decodeAudioData(array, function(buffer) {');
+    audio = replaceRequired(audio, ['        this._onLoad();', '    }.bind(this));'].join(newline),
+        '        this._onLoad();\n    }.bind(this), xhr.onerror);\n    if (decoding) decoding.catch(function() {});');
+    return source.slice(0, start) + audio + source.slice(end);
+}
+
 exports.transform = function transform(relativePath, source) {
     source = adaptGameLanguage(relativePath, source);
+    // Each plugin redefines the same loader and immediately requests its templates.
+    if (['YEP_EventCopier', 'YEP_EventMorpher', 'YEP_EventSpawner'].some(
+        plugin => relativePath === 'js/plugins/' + plugin + '.js')) {
+        const start = source.indexOf('Yanfly.loadMapData = function(mapId) {');
+        const end = source.indexOf('\n};', start);
+        if (start < 0 || end < 0) throw new Error('Android port could not locate the event template loader in ' + relativePath);
+        return source.slice(0, start) + 'Yanfly.loadMapData = OmoriAndroid.loadEventTemplate;' + source.slice(end + 3);
+    }
     if (relativePath === 'js/libs/pixi-picture.js') {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');
     }
+    if (relativePath === 'js/rpg_core.js') return adaptAudioLoading(source);
     if (relativePath === 'js/rpg_managers.js') {
         // saveGameWithoutRescue replaces this slot's preview on its next line.
         source = replaceRequired(source, 'var globalInfo = this.loadGlobalInfo() || [];',

@@ -74,6 +74,32 @@
         return response.text();
     }
 
+    // Copier, Morpher and Spawner can request the same map while plugins load.
+    // Restored Game_Event instances dereference these templates during scene setup.
+    const pendingTemplates = new Map();
+    function loadEventTemplate(mapId) {
+        const id = Math.max(1, Math.min(999, mapId));
+        if (Yanfly.PreloadedMaps[id] || pendingTemplates.has(id)) return;
+        const key = 'data/Map' + String(id).padStart(3, '0') + '.json';
+        Yanfly.PreloadedMaps[id] = null;
+        pendingTemplates.set(id, new Promise(resolve => {
+            const retry = ResourceHandler.createLoader(key, read);
+            async function read() {
+                try {
+                    const map = JSON.parse(await readAsset(key));
+                    if (!Array.isArray(map.events)) throw new Error('Invalid event template: ' + key);
+                    Yanfly.PreloadedMaps[id] = map;
+                    pendingTemplates.delete(id);
+                    resolve();
+                } catch (error) {
+                    console.error(error);
+                    retry();
+                }
+            }
+            read();
+        }));
+    }
+
     const fs = {
         existsSync(file) { return host.exists(normalize(file)); },
         readdirSync(directory) {
@@ -147,6 +173,11 @@
 
     function installMapLoading() {
         let generation = 0;
+        const isDatabaseLoaded = DataManager.isDatabaseLoaded;
+        DataManager.isDatabaseLoaded = function () {
+            // Boot may restore slot 44 before Scene_Map even starts loading.
+            return isDatabaseLoaded.call(this) && pendingTemplates.size === 0;
+        };
         async function loadTiled(mapId) {
             const key = 'maps/map' + mapId + '.json';
             // Event-only maps in the project use MV's original tile data.
@@ -182,6 +213,7 @@
                 let data, tiled;
                 try {
                     [data, tiled] = await Promise.all([readAsset(key).then(JSON.parse), loadTiled(mapId)]);
+                    while (pendingTemplates.size) await Promise.all(pendingTemplates.values());
                 } catch (error) {
                     if (request === generation) {
                         console.error(error);
@@ -280,5 +312,5 @@
         });
     }
 
-    window.OmoriAndroid = { install, start };
+    window.OmoriAndroid = { install, start, loadEventTemplate };
 })();

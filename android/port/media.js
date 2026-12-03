@@ -9,6 +9,8 @@
     let audioContext;
     let audioPaused;
     const requestedVideos = new WeakSet();
+    const loadsByName = new Map();
+    const loadsBySource = new WeakMap();
 
     function isWindowActive() { return windowActive && !document.hidden; }
     function isPaused() { return !isWindowActive() || editing; }
@@ -26,9 +28,13 @@
     }
 
     function play(source) {
+        const load = loadsBySource.get(source);
+        if (load && load.blocked) return;
         const result = source.play();
         if (result) result.catch(error => {
-            if (error.name !== 'AbortError') console.warn('Could not play the game video', error);
+            if (error.name === 'AbortError') return;
+            if (load && (source.error || error.name === 'NotSupportedError')) load.fail();
+            else console.warn('Could not play the game video', error);
         });
     }
 
@@ -76,6 +82,64 @@
         sync();
     }
 
+    function watchMovie(name, texture) {
+        const base = texture.baseTexture;
+        const source = base.source;
+        if (loadsBySource.has(source)) return;
+        const url = 'movies/' + name;
+        let listening = true;
+        let failedAttempt = false;
+        let resumeAt = 0;
+        const load = {blocked: false, fail, dispose};
+
+        function reload() {
+            if (!listening || !load.blocked) return;
+            failedAttempt = false;
+            // Reuse the element and texture because a scene sprite may already reference them.
+            source.load();
+        }
+
+        let retry = ResourceHandler.createLoader(url, reload);
+
+        function fail() {
+            if (!listening || failedAttempt) return;
+            failedAttempt = true;
+            if (!load.blocked) resumeAt = source.currentTime;
+            load.blocked = true;
+            base.hasLoaded = false;
+            retry();
+        }
+
+        function ready() {
+            if (!load.blocked) return;
+            load.blocked = false;
+            failedAttempt = false;
+            retry = ResourceHandler.createLoader(url, reload);
+            if (!base.hasLoaded) base._onCanPlay();
+            if (requestedVideos.has(source)) {
+                if (resumeAt > 0 && resumeAt < source.duration) source.currentTime = resumeAt;
+                if (!isPaused()) play(source);
+            }
+        }
+
+        function dispose() {
+            listening = false;
+            source.removeEventListener('error', fail, true);
+            source.removeEventListener('canplay', ready);
+            source.removeEventListener('canplaythrough', ready);
+            loadsBySource.delete(source);
+            loadsByName.delete(name);
+        }
+
+        loadsByName.set(name, load);
+        loadsBySource.set(source, load);
+        // Chromium can dispatch the error on the <source> child or on the video itself.
+        source.addEventListener('error', fail, true);
+        source.addEventListener('canplay', ready);
+        source.addEventListener('canplaythrough', ready);
+        if (source.error || source.networkState === source.NETWORK_NO_SOURCE) fail();
+    }
+
     function install() {
         // These desktop hooks run every engine tick. Media changes now follow transitions.
         SceneManager.updateWebAudio = syncAudio;
@@ -116,6 +180,23 @@
         };
 
         const player = ysp.VideoPlayer;
+        const loadVideo = player.loadVideo;
+        player.loadVideo = function (name) {
+            const texture = loadVideo.call(this, name);
+            watchMovie(name, texture);
+            return texture;
+        };
+        const newVideo = player.newVideo;
+        player.newVideo = function (name, id) {
+            this.loadVideo(name);
+            return newVideo.call(this, name, id);
+        };
+        const releaseVideo = player.releaseVideo;
+        player.releaseVideo = function (name) {
+            const load = loadsByName.get(name);
+            if (load) load.dispose();
+            return releaseVideo.call(this, name);
+        };
         player.playVideo = function (video) {
             SceneManager._scene._spriteset.addVideo(video);
             const source = video.texture.baseTexture.source;

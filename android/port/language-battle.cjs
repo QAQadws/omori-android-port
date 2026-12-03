@@ -3,6 +3,39 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const cjkText = /[\p{Script=Han}\u3000-\u303f\uff01-\uff60]/u;
+const literal = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
+const logExpression = /^\s*(?:eval:\s*)?(?:(?:BattleManager(?:\._logWindow)?|SceneManager\._scene\._logWindow)\.(?:addText\(|push\(["']addText["'],)|Gamefall\.OmoriFixes\.parseNoStateChange\(|var (?:msg|text) = user\.name\(\) \+)/;
+
+function messageShape(line) {
+    return line.trim().replace(literal, token => {
+        const controls = token.match(/\$\{[^}]*\}|\\\\\w+\[\d+\]/g) || [];
+        return token[0] + controls.join('') + token[0];
+    });
+}
+
+function translateBattleNote(note, english) {
+    if (!note || !english || !cjkText.test(note)) return note;
+    // The Chinese ENCOURAGE note splits its actor-name escape across lines.
+    // Join it only when the English message refers to the same actor.
+    const lines = note.split(/\n(?!\[\d+\])/), translated = english.split('\n');
+    if (lines.length !== translated.length) return note;
+    for (let i = 0; i < lines.length; i++) {
+        const active = lines[i].replace(/\\\r?\n(?=\[\d+\])/g, '\\\\n'), candidate = translated[i];
+        if (!logExpression.test(active) || !logExpression.test(candidate) || !cjkText.test(active)) continue;
+        // Keep every operator, argument, template expression and RPG escape.
+        // Only the words and punctuation inside the displayed literals may differ.
+        if (messageShape(active) !== messageShape(candidate)) continue;
+        const texts = candidate.match(literal);
+        let index = 0;
+        lines[i] = active.replace(literal, token => {
+            const replacement = texts[index++];
+            return cjkText.test(token) ? replacement : token;
+        });
+    }
+    return lines.join('\n');
+}
+
 // Use the English plugin's presentation methods, keeping the running game's
 // action callbacks, battle-log waits, input handling and reward processing.
 const presentation = {
@@ -56,4 +89,4 @@ function stageEnglishBattle({game, source, write}) {
     }
 }
 
-module.exports = {stageEnglishBattle};
+module.exports = {stageEnglishBattle, translateBattleNote};

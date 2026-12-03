@@ -21,6 +21,8 @@ const ui = {
     Omori_Battle_System: {hold: 'HELD: x%1', cost: 'COST:'},
     Omori_Blackletter_Menu: {hangman: 'HANGMAN', collect_desc: 'Collect the KEYS to fill in the blanks.',
         incorrect_desc: 'Incorrect KEYS will be discarded to the right.'},
+    Blackletter_Map_Regions: {30: 'PYREFLY FOREST', 31: 'PINWHEEL FOREST', 32: 'SPROUT MOLE TOWN',
+        33: 'VAST FOREST', 34: 'DEEP WELL', 35: 'ORANGE OASIS', 36: 'OTHERWORLD'},
     Omori_Item_Shop: {total_price: 'TOTAL PRICE:', amount: 'QUANTITY:'},
     Omori_Mainmenu_Sceneskill: {do_what: 'DO WHAT?', use_on_who: 'USE ON WHO?', use_on_all: 'USE ON EVERYONE?',
         use: 'USE', swap: 'SWAP'},
@@ -89,6 +91,9 @@ function adaptGameLanguage(relativePath, source) {
     // keep the next glyph. Both occur in English mode when a string falls back.
     const char = 'textState && textState.text && textState.text[textState.index]';
     const changes = {
+        'js/plugins/Omori BlackLetterMap.js': [
+            ['? data.name : "???"', '? (' + select('LanguageManager.getMessageData("XX_BLUE.Blackletter_Map_Regions")[data.nameSwitchId] || data.name', 'data.name') + ') : "???"']
+        ],
         'js/plugins/Text_LanguageProcessor_MissingYAMLCrashPrevent.js': [
             ['if (!this._data[language].text[file][name])', [
                 'const tables = (this._data[language] || {}).text || {};',
@@ -124,6 +129,13 @@ function adaptGameLanguage(relativePath, source) {
             ['Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return -2;', 'Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return ' + select(-5, -2) + ';']
         ],
         'js/plugins/GTP_OmoriFixes.js': [
+            ['target.name() + targetSp + "无法变得更害怕了！\\r\\n"',
+                'tname + ' + select('" cannot be more AFRAID!\\r\\n"', '"无法变得更害怕了！\\r\\n"')],
+            ['`${tname}无法变得${em}`', select("`${tname} can't get ${em}`", '`${tname}无法变得${em}`')],
+            ['`${tname + (tname[tname.length - 1] <= \'z\' ? " " : "")}的${stat}无法变得`',
+                select("`${tname}'s ${stat} can't go`", '`${tname + (tname[tname.length - 1] <= \'z\' ? " " : "")}的${stat}无法变得`')],
+            ['let second = `${hl}`;', 'let second = ' + select('`any ${hl}`', 'hl') + ';'],
+            ['`${noStateChangeText}${second}`', select('`${noStateChangeText} ${second}`', '`${noStateChangeText}${second}`')],
             ['Window_Base.prototype.isEasternLocale = function() {', 'Window_Base.prototype.isEasternLocale = function(text = this._item && this._item.description) {'],
             ['return !!$._enable_2byte_linebreak', 'return LanguageManager._language === "sc" || /[\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]/u.test(text || "")'],
             ['if(!this.isEasternLocale()) {return _old_window_base_checkWordWrap', 'if(!this.isEasternLocale(' + char + ')) {return _old_window_base_checkWordWrap'],

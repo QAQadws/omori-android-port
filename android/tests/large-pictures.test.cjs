@@ -17,8 +17,9 @@ function fixture(limit, width, height) {
         }
         _setDirty() {}
     }
-    class Sprite {
+    class Sprite extends EventEmitter {
         constructor() {
+            super();
             this.position = {set: (x, y) => { this.x = x; this.y = y; }};
             this.scale = {set() {}};
         }
@@ -31,7 +32,7 @@ function fixture(limit, width, height) {
         destroy() { destroyed.push(this); }
     }
     // Like the engine, TilingSprite does not inherit from the MV Sprite class.
-    class TilingSprite { _renderWebGL() {} destroy() {} }
+    class TilingSprite extends EventEmitter { _renderWebGL() {} destroy() {} }
     const script = fs.readFileSync(path.join(__dirname, '../port/large-pictures.js'), 'utf8');
     vm.runInNewContext(script, {Sprite, TilingSprite, Bitmap, PIXI: {SCALE_MODES: {LINEAR: 1}}});
     const renderer = {gl: {MAX_TEXTURE_SIZE: 3379, getParameter: key => key === 3379 ? limit : 0}};
@@ -112,6 +113,56 @@ test('leaving a battle releases shared GPU pages even when the source bitmap rem
     base.emit('dispose');
     next.destroy();
     assert.equal(disposedPages.length, 5);
+});
+
+test('MV animation removal and map spriteset detachment release only their own texture pages', () => {
+    const {base, make, renderer, copies, disposedPages} = fixture(2048, 960, 2880);
+    const engine = fs.readFileSync(path.join(__dirname, '../../js/rpg_sprites.js'), 'utf8');
+    const remove = vm.runInNewContext('(' +
+        engine.match(/Sprite_Animation\.prototype\.remove = (function\(\) \{[\s\S]*?\n\});/)[1] + ')');
+    function group(parent) {
+        const node = new EventEmitter();
+        node.parent = parent;
+        node.removeChild = child => {
+            assert.equal(child.parent, node);
+            child.parent = null;
+            child.emit('removed', node);
+            return child;
+        };
+        return node;
+    }
+    const scene = group(null), map = group(scene), animation = group(map);
+    animation._target = {setBlendColor() {}, show() {}};
+    const cell = make(), other = make();
+    cell.parent = animation;
+    other.parent = map;
+    cell._renderWebGL(renderer);
+    other._renderWebGL(renderer);
+    assert.equal(scene.listenerCount('removed'), 1);
+    remove.call(animation);
+    assert.equal(disposedPages.length, 0); // The map sprite still uses both pages.
+    assert.equal(cell.listenerCount('removed'), 0);
+    scene.removeChild(map);
+    assert.equal(disposedPages.length, 2);
+    assert.equal(scene.listenerCount('removed'), 0);
+    assert.equal(base.listenerCount('update'), 0);
+
+    // Reusing a detached container must restore its pages and removal hooks.
+    animation.parent = scene;
+    cell._renderWebGL(renderer);
+    assert.equal(copies.length, 4);
+    remove.call(animation);
+    cell.destroy();
+    other.destroy();
+    assert.equal(disposedPages.length, 4);
+    assert.equal(base.listenerCount('dispose'), 0);
+
+    const disposable = make();
+    disposable.parent = map;
+    disposable.on('removed', () => disposable.destroy());
+    disposable._renderWebGL(renderer);
+    map.removeChild(disposable);
+    assert.equal(disposedPages.length, 6);
 });
 
 test('filtered picture frames retain neighboring texels at a split and clamp to their atlas cell', () => {

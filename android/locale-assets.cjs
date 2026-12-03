@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {stageEnglishBattle, translateBattleNote} = require('./port/language-battle.cjs');
 
 const databaseText = {
     Actors: ['name', 'nickname', 'profile'],
@@ -75,6 +76,9 @@ function mergeDatabase(table, base, english) {
         if (!translation) continue;
         for (const field of databaseText[table]) {
             if (typeof translation[field] === 'string') item[field] = translation[field];
+        }
+        if ((table === 'Skills' || table === 'Items') && typeof item.note === 'string') {
+            item.note = translateBattleNote(item.note, translation.note);
         }
         if (table === 'Items' && typeof item.note === 'string') {
             const clueTag = /<BlackLetterClue:[^>]*>/i;
@@ -190,7 +194,7 @@ function stageEnglishAssets({game, files, source}) {
         write('fonts/gamefont.css', fallback + '\n@font-face { font-family: GameFont; src: url("' + font +
             '"); unicode-range: U+0000-024F, U+2000-206F; }\n');
     }
-    require('./port/language-battle.cjs').stageEnglishBattle({game, source, write});
+    stageEnglishBattle({game, source, write});
     return paths;
 }
 

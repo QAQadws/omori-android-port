@@ -356,6 +356,104 @@ test('a fast reversal lands on the last direction while genuine opposing holds a
     }
 });
 
+test('rapid handoffs resolve the last direction across touch and multiple native controllers', () => {
+    const {Input, OmoriGamepad: pad} = game();
+    const native = (id, x) => pad.updateNativePad(id, 'Pad ' + id, 0, x, 0);
+    pad.setButtons(1, [14]);
+    pad.setButtons(1, []);
+    native(7, 1);
+    native(7, 0);
+    Input.update();
+    assert.equal(Input.dir4, 6);
+    Input.update();
+    native(7, 1);
+    native(7, 0);
+    pad.setButtons(1, [14]);
+    pad.setButtons(1, []);
+    Input.update();
+    assert.equal(Input.dir4, 4);
+    Input.update();
+    native(7, -1);
+    native(7, 0);
+    pad.tap(15);
+    Input.update();
+    assert.equal(Input.dir4, 6, 'accessibility tap without a held pointer');
+    Input.update();
+    native(7, -1);
+    native(8, 1);
+    Input.update();
+    assert.equal(Input.dir4, 0, 'two directions physically held');
+    native(7, 0);
+    Input.update();
+    assert.equal(Input.dir4, 6);
+});
+
+test('one held physical confirm fires a reactivated menu command just once across Input.clear', () => {
+    const {Input, OmoriGamepad: pad, pads} = game();
+    let resets = 0;
+    function frame() {
+        Input.update();
+        if (Input.isRepeated('ok')) {
+            // Window_Selectable.processOk polls once more, then the Restore Defaults
+            // command reactivates itself and calls Input.clear in the title scene.
+            Input.update();
+            resets++;
+            Input.clear();
+        }
+    }
+    pad.updateNativePad(7, 'Pad', 1, 0, 0);
+    for (let i = 0; i < 45; i++) frame();
+    assert.equal(resets, 1);
+    pad.updateNativePad(7, 'Pad', 0, 0, 0);
+    pad.updateNativePad(7, 'Pad', 1, 0, 0);
+    frame();
+    assert.equal(resets, 2);
+    // A mapped stick direction must obey the same rule, including while an
+    // independent controller sends its own presses and releases.
+    Input.gamepadMapper[0] = 'right';
+    Input.gamepadMapper[15] = 'ok';
+    pad.updateNativePad(7, 'Pad', 0, 1, 0);
+    for (let i = 0; i < 5; i++) frame();
+    assert.equal(resets, 3);
+    pad.updateNativePad(8, 'Second', 0, 1, 0);
+    frame();
+    assert.equal(resets, 4);
+    const browserPad = physical('Browser fallback');
+    pads.push(browserPad);
+    browserPad.axes[0] = 1;
+    for (let i = 0; i < 45; i++) frame();
+    assert.equal(resets, 5);
+    browserPad.axes[0] = 0;
+    frame();
+    browserPad.axes[0] = 1;
+    frame();
+    assert.equal(resets, 6);
+});
+
+test('remapping captures a short raw D-pad tap even while an opposite stick direction is held', () => {
+    const {Input, Window_OmoMenuOptionsControls, OmoriGamepad: pad} = game();
+    const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+        index: () => 1, _optionsList: [null, {key: 2}], _keyPromptWindow: {open() {}, close() {}},
+        makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+    });
+    const send = buttons => pad.updateNativePad(4, 'Pad', buttons, 1, 0);
+    send(0);
+    Input.update();
+    send(1);
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), true);
+    menu.onCommandOk();
+    send(0);
+    Input.update();
+    menu.updateInputReplacement();
+    send(1 << 14);
+    send(0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, false);
+    assert.equal(pad.action(14), 'shift');
+});
+
 test('the remapped physical or touch confirm retries a stopped resource load without confirming the next scene', () => {
     for (const native of [true, false]) {
         const {Input, ResourceHandler, OmoriGamepad: pad} = game();

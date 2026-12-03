@@ -39,6 +39,7 @@ function game(options = {}) {
         ResourceHandler: {createLoader: () => noop},
         StorageManager: {localFilePath: id => '/save/file' + id + '.rpgsave'},
         DataManager: {
+            isDatabaseLoaded: () => true,
             unloadTiledMapData() { this._tempTiledData = null; this._tiledLoaded = false; this._tilesetToLoad = 0; },
             makeEmptyMap() { ctx.$dataMap = {events: []}; },
             onLoad: data => loaded.push(data.id)
@@ -91,6 +92,49 @@ test('RPG Maker-only maps and the engine empty-map path can both finish loading'
     ctx.DataManager.loadMapData(0);
     assert.equal(ctx.$dataMap.events.length, 0);
     assert.equal(ctx.DataManager._tiledLoaded, true);
+});
+
+test('a cold Continue waits for shared event templates and resumes after a transient failure', async () => {
+    let attempts = 0;
+    const {ctx} = game({fetch: async url => {
+        if (url === '/data/Map003.json' && ++attempts === 1) return {ok: false, status: 503};
+        return {ok: true, text: () => source(url.slice(1))};
+    }});
+    let retry;
+    ctx.ResourceHandler.createLoader = (key, read) => () => {
+        assert.equal(key, 'data/Map003.json');
+        retry = read;
+    };
+    const plugins = vm.runInNewContext(source('js/plugins.js') + '; $plugins');
+    ctx.PluginManager = {parameters: name => plugins.find(entry => entry.name === name).parameters};
+    Object.assign(ctx.Yanfly, {EventCopier: {}, EventMorph: {}, EventSpawn: {}});
+    for (const name of ['YEP_EventCopier', 'YEP_EventMorpher', 'YEP_EventSpawner']) {
+        const file = 'js/plugins/' + name + '.js';
+        const plugin = transform(file, source(file));
+        const start = plugin.indexOf('Yanfly.Parameters = PluginManager.parameters(');
+        const setup = 'Yanfly.SetupParameters();';
+        vm.runInContext(plugin.slice(start, plugin.indexOf(setup, start) + setup.length), ctx);
+    }
+    const loading = ctx.DataManager.loadMapData(99);
+    await tick();
+    assert.equal(attempts, 1);
+    assert.equal(ctx.DataManager.isDatabaseLoaded(), false);
+    assert.equal(ctx.$dataMap, null);
+    await retry();
+    await loading;
+    assert.equal(attempts, 2);
+    assert.equal(ctx.DataManager.isDatabaseLoaded(), true);
+    assert.equal(ctx.$dataMap.events[6].note, '<Copy Event: enemyForestBunny>');
+
+    const copier = source('js/plugins/YEP_EventCopier.js');
+    const start = copier.indexOf('Yanfly.EventCopier.event = Game_Event.prototype.event;');
+    ctx.Game_Event = class {};
+    vm.runInContext(copier.slice(start, copier.indexOf('\n};', start) + 3), ctx);
+    const template = ctx.Yanfly.EventCopier.Template.ENEMYFORESTBUNNY;
+    const savedEvent = Object.assign(new ctx.Game_Event(), {
+        _copiedEvent: true, _copiedMapId: Number(template.mapId), _copiedEventId: Number(template.eventId)
+    });
+    assert.equal(savedEvent.event().name, 'enemyForestBunny');
 });
 
 test('MV transfers and reopening a saved map run the original onLoad aliases and Tiled readiness check', async () => {

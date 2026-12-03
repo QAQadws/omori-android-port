@@ -3,7 +3,7 @@
     'use strict';
 
     function makeController(index, id) {
-        return {index, id, mapping: 'standard', connected: true,
+        return {index, id, mapping: 'standard', connected: true, mask: 0, suppressed: 0, pendingPresses: 0,
             axes: [0, 0], buttons: Array.from({length: 17}, () => ({pressed: false}))};
     }
 
@@ -15,9 +15,7 @@
     let activePads = [virtual];
     let focused = true;
     const contacts = new Map();
-    let heldTouches = 0;
-    let pendingTouches = 0;
-    let suppressedTouches = 0;
+    let gameplayPresses = 0;
     const opposite = {left: 'right', right: 'left', up: 'down', down: 'up'};
     // Right stick click first. Keep the D-pad for navigation and Guide for Android.
     const shortcutCandidates = [11, 10, 9, 7, 6, 8, 4, 5, 3, 2, 1, 0];
@@ -28,20 +26,25 @@
 
     function action(index) { return Input.gamepadMapper && Input.gamepadMapper[index]; }
 
-    function keepDirectionChanges(pending, down) {
-        const released = pending & ~down;
-        if (!released || !down || !window.Input) return pending;
-        // Keep short taps, but a released Left followed by Right is a reversal,
-        // not two buttons held together. Compare mapped actions after rebinding.
+    function recordPresses(pad, pressed) {
+        // Preserve raw edges for remapping. Resolve movement in arrival order
+        // across all touch contacts and Android controllers before the next poll.
+        pad.pendingPresses |= pressed;
+        gameplayPresses |= pressed;
+        // A programmatic tap (e.g. Android Back) is also a press, even when
+        // its source has no held contact to report.
+        let down = pressed | (virtual.mask & ~virtual.suppressed);
+        for (const device of nativePads.values()) down |= device.mask & ~device.suppressed;
+        const released = gameplayPresses & ~down;
+        if (!released || !down || !window.Input) return;
         const superseded = new Set();
         virtual.buttons.forEach((button, i) => {
             const direction = opposite[action(i)];
             if ((down & (1 << i)) && direction) superseded.add(direction);
         });
         virtual.buttons.forEach((button, i) => {
-            if ((released & (1 << i)) && superseded.has(action(i))) pending &= ~(1 << i);
+            if ((released & (1 << i)) && superseded.has(action(i))) gameplayPresses &= ~(1 << i);
         });
-        return pending;
     }
 
     function retryLoad(index) {
@@ -59,6 +62,18 @@
         return null;
     }
 
+    function setMask(pad, mask) {
+        const pressed = mask & ~pad.mask;
+        pad.mask = mask;
+        pad.suppressed &= mask;
+        if (pressed && window.ResourceHandler && ResourceHandler.exists()) {
+            for (let i = 0; i < pad.buttons.length; i++) {
+                if ((pressed & (1 << i)) && retryLoad(i)) pad.suppressed |= 1 << i;
+            }
+        }
+        recordPresses(pad, pressed & ~pad.suppressed);
+    }
+
     function updateNativePad(deviceId, label, mask, leftX, leftY) {
         if (!focused) return;
         let pad = nativePads.get(deviceId);
@@ -67,9 +82,6 @@
             let index = 2;
             while (slots.has(index)) index += 2;
             pad = makeController(index, label);
-            pad.mask = 0;
-            pad.pendingPresses = 0;
-            pad.retryMask = 0;
             nativePads.set(deviceId, pad);
         }
         // Android batches stick history as well as keys between MV frames.
@@ -77,18 +89,10 @@
         if (leftY > 0.5) mask |= 1 << 13;
         if (leftX < -0.5) mask |= 1 << 14;
         if (leftX > 0.5) mask |= 1 << 15;
-        const pressed = mask & ~pad.mask;
-        pad.retryMask &= mask;
-        if (pressed && window.ResourceHandler && ResourceHandler.exists()) {
-            for (let i = 0; i < pad.buttons.length; i++) {
-                if ((pressed & (1 << i)) && retryLoad(i)) pad.retryMask |= 1 << i;
-            }
-        }
-        pad.pendingPresses = keepDirectionChanges(pad.pendingPresses | (pressed & ~pad.retryMask), mask & ~pad.retryMask);
-        pad.mask = mask;
-        // Keep the sampled axes neutral when a remapped stick direction consumed Retry.
-        pad.axes[0] = pad.retryMask & ((1 << 14) | (1 << 15)) ? 0 : leftX;
-        pad.axes[1] = pad.retryMask & ((1 << 12) | (1 << 13)) ? 0 : leftY;
+        setMask(pad, mask);
+        // MV also reads the axes directly. A consumed stick direction stays silent until release.
+        pad.axes[0] = pad.suppressed & ((1 << 14) | (1 << 15)) ? 0 : leftX;
+        pad.axes[1] = pad.suppressed & ((1 << 12) | (1 << 13)) ? 0 : leftY;
     }
 
     function removeNativePad(deviceId) {
@@ -129,19 +133,23 @@
         const pads = [virtual];
         addBrowserPads(pads);
         for (const pad of nativePads.values()) {
-            pad.framePresses = pad.pendingPresses;
-            pad.pendingPresses = 0;
-            const mask = (pad.mask | pad.framePresses) & ~pad.retryMask;
-            pad.buttons.forEach((button, i) => { button.pressed = (mask & (1 << i)) !== 0; });
+            sampleButtons(pad);
             pads[pad.index] = pad;
         }
         return pads;
     }
 
+    function sampleButtons(pad) {
+        pad.framePresses = pad.pendingPresses;
+        pad.pendingPresses = 0;
+        const mask = (pad.mask | (pad.framePresses & gameplayPresses)) & ~pad.suppressed;
+        pad.buttons.forEach((button, i) => { button.pressed = !!(mask & (1 << i)); });
+    }
+
     function tap(index) {
         if (!virtual.buttons[index]) return false;
         if (retryLoad(index)) return false;
-        pendingTouches |= 1 << index;
+        recordPresses(virtual, 1 << index);
         return true;
     }
 
@@ -152,27 +160,22 @@
         else contacts.delete(pointer);
         let next = 0;
         for (const buttons of contacts.values()) next |= buttons;
-        const pressed = next & ~heldTouches;
-        suppressedTouches &= next;
-        virtual.buttons.forEach((button, i) => {
-            if ((pressed & (1 << i)) && !tap(i)) suppressedTouches |= 1 << i;
-        });
-        pendingTouches = keepDirectionChanges(pendingTouches, next & ~suppressedTouches);
-        heldTouches = next;
+        setMask(virtual, next);
     }
 
-    function resetTouchInput() {
-        // MV clears input during menu transitions. Retain physical contact
-        // ownership so a tiny movement of the same finger cannot press again.
-        pendingTouches = 0;
-        suppressedTouches = heldTouches;
-        for (const button of virtual.buttons) button.pressed = false;
+    function suppressHeldButtons(pad) {
+        // MV clears input during menu transitions. Keep device ownership so
+        // a still-held confirm, stick or finger cannot activate the next window.
+        pad.pendingPresses = pad.framePresses = 0;
+        pad.suppressed = pad.mask;
+        pad.axes[0] = pad.axes[1] = 0;
+        for (const button of pad.buttons) button.pressed = false;
     }
 
     function clear() {
         contacts.clear();
-        heldTouches = 0;
-        resetTouchInput();
+        virtual.mask = 0;
+        suppressHeldButtons(virtual);
     }
 
     function refreshControls() {
@@ -183,8 +186,10 @@
         let lastVendor;
         let lastShortcut;
         let resuming = false;
+        const clearedBrowserButtons = new Map();
         window.addEventListener('gamepaddisconnected', event => {
             const index = event.gamepad.index * 2 + 1;
+            clearedBrowserButtons.delete(index);
             shortcutHolds.delete(index);
             delete activePads[index];
         });
@@ -194,8 +199,15 @@
         const padActions = new Set();
         const clearInput = Input.clear;
         Input.clear = function () {
+            if (this._gamepadStates) this._gamepadStates.forEach((buttons, i) => {
+                if (i % 2 && activePads[i] && buttons.some(Boolean)) {
+                    clearedBrowserButtons.set(i, {id: activePads[i].id, buttons: buttons.slice()});
+                }
+            });
             clearInput.call(this);
-            resetTouchInput();
+            suppressHeldButtons(virtual);
+            for (const pad of nativePads.values()) suppressHeldButtons(pad);
+            gameplayPresses = 0;
             mapped.clear();
             padActions.clear();
             refreshControls();
@@ -232,7 +244,7 @@
                     const previous = this._gamepadStates[pad.index];
                     if (pad.framePresses && previous) {
                         previous.forEach((down, i) => {
-                            if (down && (pad.framePresses & (1 << i))) this._previousState[action(i)] = false;
+                            if (down && (pad.framePresses & gameplayPresses & (1 << i))) this._previousState[action(i)] = false;
                         });
                     }
                     if (!pad.buttons[shortcut] || !pad.buttons[shortcut].pressed) {
@@ -251,20 +263,27 @@
                     this._updateGamepadState({index: pad.index, axes: pad.axes, buttons});
                 }
                 if (toggle) OmoriControls.toggleVisibility();
-                virtual.framePresses = pendingTouches;
-                const touchMask = (heldTouches | pendingTouches) & ~suppressedTouches;
-                virtual.buttons.forEach((b, i) => {
-                    if (b.pressed && (pendingTouches & (1 << i))) this._previousState[action(i)] = false;
-                    b.pressed = i !== shortcut && !!(touchMask & (1 << i));
+                virtual.buttons.forEach((button, i) => {
+                    if (button.pressed && (virtual.pendingPresses & gameplayPresses & (1 << i))) this._previousState[action(i)] = false;
                 });
-                pendingTouches = 0;
+                sampleButtons(virtual);
+                if (shortcut !== null) virtual.buttons[shortcut].pressed = false;
                 this._updateGamepadState(virtual);
+                gameplayPresses = 0;
             } finally {
                 this._currentState = state;
             }
             padActions.clear();
-            this._gamepadStates.forEach(buttons => {
+            for (const [slot, ignored] of clearedBrowserButtons) {
+                if (!pads[slot] || pads[slot].id !== ignored.id) clearedBrowserButtons.delete(slot);
+            }
+            this._gamepadStates.forEach((buttons, slot) => {
+                const ignored = clearedBrowserButtons.get(slot);
                 buttons.forEach((down, i) => {
+                    if (ignored && ignored.buttons[i]) {
+                        ignored.buttons[i] = down;
+                        return;
+                    }
                     if (!down) return;
                     const name = action(i);
                     if (!name) return;
@@ -278,6 +297,7 @@
                         set: value => { keyboard = value; }
                     });
                 });
+                if (ignored && !ignored.buttons.some(Boolean)) clearedBrowserButtons.delete(slot);
             });
 
             const active = pads[this._lastGamepad];
@@ -382,14 +402,21 @@
             // A held confirm or direction at entry must be released before it
             // can be rebound. Other buttons can be selected immediately.
             const raw = Input._gamepadStates;
+            const shortcut = visibilityButton();
             openingButtons.forEach((state, slot) => { if (!activePads[slot]) delete openingButtons[slot]; });
-            const candidates = raw.map((state, slot) => state.map((down, i) => {
-                if (!openingButtons[slot] || !openingButtons[slot][i]) return down;
-                // A release and a new press can both arrive before the next poll.
-                const fresh = activePads[slot].framePresses & (1 << i);
-                openingButtons[slot][i] = down && !fresh;
-                return down && !!fresh;
-            }));
+            const candidates = raw.map((state, slot) => {
+                const pad = activePads[slot];
+                if (!pad) return [];
+                return state.map((down, i) => {
+                    if (i === shortcut) return false;
+                    // A binding prompt still needs the physical edge when
+                    // gameplay discards a superseded direction.
+                    const fresh = !!(pad.framePresses & (1 << i));
+                    if (!openingButtons[slot] || !openingButtons[slot][i]) return down || fresh;
+                    openingButtons[slot][i] = down && !fresh;
+                    return fresh;
+                });
+            });
             Input._gamepadStates = candidates;
             try {
                 replace.call(this);

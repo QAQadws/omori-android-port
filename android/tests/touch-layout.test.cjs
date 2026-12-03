@@ -134,11 +134,12 @@ function near(actual, expected, label) {
     assert.ok(Math.abs(actual - expected) < 1.1, label + ': expected ' + expected + ', got ' + actual);
 }
 
-test('a finger on a gamepad control does not turn a separate game tap into a two-finger cancel', browserTestOptions, async t => {
+test('only fingers that started inside the game canvas count toward its two-finger cancel', browserTestOptions, async t => {
     const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
     const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));
     const {evaluate, point, resize, send} = await openFixture(t, stockTouch + `
-        window.Graphics = {pageToCanvasX:x=>x,pageToCanvasY:y=>y,isInsideCanvas:()=>true};
+        window.Graphics = {pageToCanvasX:x=>x-133,pageToCanvasY:y=>y,
+            isInsideCanvas:(x,y)=>x>=0 && x<534 && y>=0 && y<400};
         window.Utils = {isSupportPassiveEvent:()=>true};
         window.addEventListener('load',()=>TouchInput.initialize());`);
     await resize(800, 400);
@@ -149,6 +150,16 @@ test('a finger on a gamepad control does not turn a separate game tap into a two
     await touch('touchStart', [control]);
     assert.deepEqual(await events(), [false, false]);
     await touch('touchStart', [control, game]);
+    assert.deepEqual(await events(), [true, false]);
+    await touch('touchEnd', []);
+    const gutter = {id:1, x:40, y:160};
+    await touch('touchStart', [gutter]);
+    assert.deepEqual(await events(), [false, false]);
+    // A finger parked on a black side bar can slide into the game while the
+    // other thumb taps it. Only the second finger began a game gesture.
+    gutter.x = 300;
+    await touch('touchMove', [gutter]);
+    await touch('touchStart', [gutter, game]);
     assert.deepEqual(await events(), [true, false]);
     await touch('touchEnd', []);
     await touch('touchStart', [game]);
