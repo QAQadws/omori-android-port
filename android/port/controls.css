@@ -1,0 +1,90 @@
+#omori-controls {
+    --key: 44px;
+    --key: clamp(38px, 11.5vmin, 54px);
+    --gap: 3px;
+    --left: max(6px, env(safe-area-inset-left));
+    --right: max(6px, env(safe-area-inset-right));
+    --top: max(8px, env(safe-area-inset-top));
+    --bottom: max(14px, env(safe-area-inset-bottom));
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    pointer-events: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    font: 600 16px/1 system-ui, sans-serif;
+}
+
+#omori-controls > div {
+    position: absolute;
+    display: grid;
+    gap: var(--gap);
+    pointer-events: auto;
+    touch-action: none;
+}
+
+#omori-controls button {
+    appearance: none;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: var(--key);
+    height: var(--key);
+    margin: 0;
+    padding: 0;
+    border: 1px solid #797979;
+    border-radius: 8px;
+    background: #1c1c1c;
+    color: #efefef;
+    font: inherit;
+    touch-action: none;
+}
+
+#omori-controls small {
+    margin-top: 3px;
+    font: 500 10px/1 system-ui, sans-serif;
+    white-space: nowrap;
+}
+
+#omori-controls button.held {
+    background: #eee;
+    color: #111;
+    border-color: #fff;
+}
+
+#omori-controls .direction-pad {
+    left: var(--left);
+    bottom: var(--bottom);
+    grid-template: repeat(3, var(--key)) / repeat(3, var(--key));
+}
+
+#omori-controls [data-action="up"]    { grid-area: 1 / 2; }
+#omori-controls [data-action="left"]  { grid-area: 2 / 1; }
+#omori-controls [data-action="right"] { grid-area: 2 / 3; }
+#omori-controls [data-action="down"]  { grid-area: 3 / 2; }
+
+#omori-controls .action-pad {
+    right: var(--right);
+    bottom: var(--bottom);
+    grid-template-columns: repeat(2, auto);
+}
+
+#omori-controls .action-pad button {
+    width: calc(var(--key) * 1.28);
+    height: calc(var(--key) * 1.18);
+    border-radius: 12px;
+}
+
+#omori-controls [data-action="ok"] { border: 2px solid #dadada; }
+
+#omori-controls .left-shoulder,
+#omori-controls .right-shoulder {
+    top: var(--top);
+    grid-template-columns: auto auto;
+}
+
+#omori-controls .left-shoulder  { left: var(--left); }
+#omori-controls .right-shoulder { right: var(--right); }

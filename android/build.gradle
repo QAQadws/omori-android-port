@@ -1,0 +1,41 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+}
+
+def generatedGame = layout.buildDirectory.dir('generated/omori')
+def gameRoot = projectDir.parentFile
+def assetDirectories = ['audio', 'data', 'fonts', 'icon', 'img', 'js', 'languages', 'maps', 'movies']
+
+def prepareGame = tasks.register('prepareOmoriGame', Exec) {
+    inputs.file(new File(gameRoot, 'index.html'))
+    inputs.files(assetDirectories.collect { new File(gameRoot, it) })
+    inputs.dir('port')
+    inputs.file('prepare-game.cjs')
+    outputs.dir(generatedGame)
+    commandLine 'node', file('prepare-game.cjs'), generatedGame.get().asFile
+}
+
+android {
+    namespace 'local.omori.port'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'local.omori.port'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.8-android.1'
+    }
+    sourceSets.main {
+        assets.srcDir(generatedGame.map { it.dir('assets') })
+        res.srcDir(generatedGame.map { it.dir('res') })
+    }
+    androidResources {
+        noCompress += ['ogg', 'webm', 'm4a', 'mp4', 'png', 'jpg']
+        ignoreAssetsPattern = '!.svn:!.git:.*:!*~'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+tasks.named('preBuild').configure { dependsOn prepareGame }

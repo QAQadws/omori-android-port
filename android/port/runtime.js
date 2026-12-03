@@ -1,0 +1,140 @@
+/* Android adaptations for the bundled RPG Maker MV engine and OMORI plugins. */
+(function () {
+    'use strict';
+
+    const host = window.OmoriHost;
+
+    function normalize(value) {
+        const parts = [];
+        for (const part of String(value).replace(/\\/g, '/').split('/')) {
+            if (!part || part === '.') continue;
+            if (part === '..') {
+                if (!parts.length) throw new Error('Path escapes game directory: ' + value);
+                parts.pop();
+            } else {
+                parts.push(part);
+            }
+        }
+        return parts.join('/');
+    }
+
+    const path = {
+        join(...parts) {
+            const combined = parts.join('/');
+            const relative = normalize(combined);
+            return '/' + relative + (relative && combined.endsWith('/') ? '/' : '');
+        },
+        dirname(value) {
+            const clean = '/' + normalize(value);
+            return clean.slice(0, clean.lastIndexOf('/')) || '/';
+        },
+        basename(value, suffix) {
+            const last = normalize(value).split('/').pop();
+            return suffix && last.endsWith(suffix) ? last.slice(0, -suffix.length) : last;
+        },
+        extname(value) {
+            const name = this.basename(value);
+            const dot = name.lastIndexOf('.');
+            return dot > 0 ? name.slice(dot) : '';
+        }
+    };
+
+    function readText(file) {
+        const text = host.readText(normalize(file));
+        if (text == null) throw new Error('Cannot read game file: ' + file);
+        return text;
+    }
+
+    const fs = {
+        existsSync(file) { return host.exists(normalize(file)); },
+        readdirSync(directory) {
+            const names = host.list(normalize(directory));
+            if (names == null) throw new Error('Cannot list game directory: ' + directory);
+            return JSON.parse(names);
+        },
+        statSync(file) {
+            const key = normalize(file);
+            if (!host.exists(key)) throw new Error('Missing game path: ' + key);
+            return { isDirectory() { return host.list(key) != null; } };
+        },
+        readFileSync: readText,
+        readFile(file, options, callback) {
+            if (typeof options === 'function') callback = options;
+            const key = normalize(file);
+            // Database/map loads should not block the game loop on the Java bridge.
+            const result = key.startsWith('save/')
+                ? Promise.resolve().then(() => readText(key))
+                : fetch('/' + key.split('/').map(encodeURIComponent).join('/')).then(response => {
+                    if (!response.ok) throw new Error('Cannot load ' + key + ' (' + response.status + ')');
+                    return response.text();
+                });
+            result.then(text => callback(null, text), error => callback(error));
+        },
+        mkdirSync(directory) {
+            if (!host.makeSaveDir(normalize(directory))) throw new Error('Cannot create save directory: ' + directory);
+        },
+        writeFileSync(file, text) {
+            if (!host.writeSave(normalize(file), String(text))) throw new Error('Cannot write save file: ' + file);
+        },
+        writeFile(file, text, callback) {
+            Promise.resolve().then(() => fs.writeFileSync(file, text)).then(() => callback(null), callback);
+        },
+        unlinkSync(file) {
+            if (!host.removeSave(normalize(file))) throw new Error('Cannot remove save file: ' + file);
+        }
+    };
+
+    // Two desktop window events drive OMORI's existing audio fade on suspend/restore.
+    const gameWindow = {
+        on(event, listener) {
+            if (event === 'minimize' || event === 'restore') {
+                document.addEventListener('visibilitychange', () => {
+                    if (document.hidden === (event === 'minimize')) listener();
+                });
+            }
+        },
+        isDevToolsOpen() { return false; },
+        showDevTools() {}
+    };
+    const modules = {
+        path,
+        fs,
+        os: { platform: () => 'android' },
+        'nw.gui': { Window: { get: () => gameWindow } },
+        './js/libs/js-yaml-master': { safeLoad: JSON.parse }
+    };
+
+    // Install after PIXI and the other UMD bundles have selected their browser path.
+    function install(plugins) {
+        if (!host) throw new Error('Android game storage is unavailable.');
+        window.require = name => {
+            if (Object.prototype.hasOwnProperty.call(modules, name)) return modules[name];
+            throw new Error('Unavailable Android module: ' + name);
+        };
+        window.process = { platform: 'android', mainModule: { filename: '/index.html' } };
+        Utils.isNwjs = () => false;
+        StorageManager.isLocalMode = () => true;
+        // Android WebView can decode the original Ogg, WAV and MP3 streams directly.
+        for (const plugin of plugins) {
+            if (['Dev', 'AudioStreaming', 'OggOnly'].includes(plugin.name)) plugin.status = false;
+        }
+    }
+
+    function start() {
+        AudioManager.audioFileExt = () => '.ogg';
+        Game_Interpreter.prototype.videoFileExt = () => '.webm';
+        SceneManager.terminate = () => host.finishGame();
+        SceneManager.isFocus = () => !document.hidden;
+        SceneManager.initSteamworks = function () { this._steamInitialized = false; };
+        // Android sizes the Activity; Graphics already listens for WebView resize.
+        Scene_Boot.prototype.initNWScreen = function () {};
+        Yanfly.updateResolution = function () {};
+        Yanfly.moveToCenter = function () {};
+        Graphics._updateRealScale = function () {
+            const width = window.OmoriControls ? window.OmoriControls.gameWidth() : window.innerWidth;
+            this._realScale = Math.min(width / this._width, window.innerHeight / this._height);
+        };
+    }
+
+    window.OmoriAndroid = { install, start };
+})();
