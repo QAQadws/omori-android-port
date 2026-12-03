@@ -16,7 +16,7 @@
 
     function playtimeNow() {
         const now = performance.now();
-        if (windowActive && !document.hidden && !isEditingLayout()) {
+        if (windowActive && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
             if (foregroundSince === null) foregroundSince = now;
             return foregroundTime + now - foregroundSince;
         }
@@ -363,6 +363,14 @@
         Game_Interpreter.prototype.videoFileExt = () => '.webm';
         SceneManager.terminate = () => host.finishGame();
         OmoriAndroidMedia.install();
+        for (const method of ['stop', 'resume']) {
+            const transition = SceneManager[method];
+            SceneManager[method] = function () {
+                const result = transition.apply(this, arguments);
+                playtimeNow();
+                return result;
+            };
+        }
         setWindowActive(windowActive);
         document.addEventListener('visibilitychange', playtimeNow);
         SceneManager.initSteamworks = function () { this._steamInitialized = false; };

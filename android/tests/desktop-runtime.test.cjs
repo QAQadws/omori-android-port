@@ -36,7 +36,10 @@ function game(options = {}) {
         OmoriPersistence: {failSaveMap: () => false},
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
-        SceneManager: {catchException: error => errors.push(error), updateMain: noop}, Scene_Boot: class {},
+        SceneManager: {
+            catchException: error => errors.push(error), updateMain: noop,
+            stop() {this._stopped = true;}, resume() {this._stopped = false;}
+        }, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
         ResourceHandler: {createLoader: () => noop},
         StorageManager: {localFilePath: id => '/save/file' + id + '.rpgsave'},
@@ -93,6 +96,60 @@ test('the saved playtime counts foreground gameplay and ignores editor time and 
     assert.equal(system.playtime(), 2);
     system.onBeforeSave();
     assert.equal(system._playtime, 2500);
+});
+
+test('a resource retry stops the playtime clock immediately and respects background on resume', () => {
+    let time = 0;
+    const {ctx} = game({now: () => time});
+    time = 2500;
+    ctx.SceneManager.stop();
+    time += 180000;
+    assert.equal(ctx.OmoriAndroid.playtimeNow(), 2500);
+
+    ctx.OmoriAndroid.setWindowActive(false);
+    ctx.SceneManager.resume();
+    time += 30000;
+    ctx.OmoriAndroid.setWindowActive(true);
+    time += 1500;
+    assert.equal(ctx.OmoriAndroid.playtimeNow(), 4000);
+});
+
+test('restoring defaults preserves settings if the atomic replacement fails', () => {
+    let blocked = true;
+    const {ctx, files} = game({host: {
+        writeSave(file, text) {
+            if (blocked) return false;
+            files.set(file, text);
+            return true;
+        }
+    }});
+    const configPath = 'save/config.rpgsave';
+    const original = '{"bgmVolume":42,"alwaysDash":true}';
+    files.set(configPath, original);
+    ctx.ConfigManager = {
+        bgmVolume: 42, alwaysDash: true,
+        setDefaultKeyboardKeyMap: noop, setDefaultGamepadKeyMap: noop, applyData: noop,
+        save() {
+            try {
+                ctx.require('fs').writeFileSync(configPath, JSON.stringify({
+                    bgmVolume: this.bgmVolume, alwaysDash: this.alwaysDash
+                }));
+            } catch (error) {
+                return false;
+            }
+        }
+    };
+    const filename = 'js/plugins/Omori BASE.js';
+    const plugin = transform(filename, source(filename));
+    const start = plugin.indexOf('ConfigManager.restoreDefaultConfig = function() {');
+    vm.runInContext(plugin.slice(start, plugin.indexOf('\n}', start) + 2), ctx);
+
+    assert.equal(ctx.ConfigManager.restoreDefaultConfig(), false);
+    assert.equal(files.get(configPath), original);
+    assert.equal(ctx.ConfigManager.alwaysDash, false);
+    blocked = false;
+    ctx.ConfigManager.restoreDefaultConfig();
+    assert.deepEqual(JSON.parse(files.get(configPath)), {bgmVolume: 70, alwaysDash: false});
 });
 
 test('transfers publish RPG events and all tilesets together, ignoring an older outstanding map', async () => {
@@ -386,6 +443,38 @@ test('asynchronous desktop plugin errors reach the engine error handler', async 
     ctx.require('fs').readFile('/data/Map001.json', () => { throw Error('invalid event metadata'); });
     await tick();
     assert.equal(errors[0].message, 'invalid event metadata');
+});
+
+test('fatal engine errors reach Android recovery before a desktop-only error view can fail', () => {
+    const reports = [], logged = [];
+    const ctx = vm.createContext({
+        Graphics: {}, SceneManager: {stop() { this._stopped = true; }},
+        AudioManager: {stopAll() { this.stopped = true; }}, console: {error: error => logged.push(error)}
+    });
+    ctx.window = ctx;
+    ctx.OmoriHost = {reportFatalError: detail => reports.push(detail)};
+    for (const [file, names] of [
+        ['js/rpg_core.js', ['Graphics.printError']],
+        ['js/plugins/YEP_CoreEngine.js', ['Graphics.printFullError', 'SceneManager.catchException']]
+    ]) {
+        const script = transform(file, source(file));
+        for (const name of names) {
+            const start = script.indexOf(name + ' = function(');
+            assert.ok(start >= 0, name);
+            vm.runInContext(script.slice(start).match(/^[\s\S]*?\r?\n\};/)[0], ctx);
+        }
+    }
+    vm.runInContext('SceneManager.catchException(new Error("fatal battle event"));', ctx);
+    assert.equal(ctx.Graphics._errorShowed, true);
+    assert.equal(ctx.SceneManager._stopped, true);
+    assert.equal(ctx.AudioManager.stopped, true);
+    assert.match(reports[0], /^Error: fatal battle event\b/);
+    assert.equal(reports[0], logged[0]);
+
+    ctx.Graphics._errorShowed = false;
+    vm.runInContext('SceneManager.catchException("broken plugin");', ctx);
+    assert.equal(ctx.Graphics._errorShowed, true);
+    assert.equal(reports[1], 'UnknownError: broken plugin');
 });
 
 test('a full disk during backup preserves the original slot even if a stale backup exists', () => {

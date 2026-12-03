@@ -37,7 +37,8 @@ function game() {
         SceneManager: {}, ConfigManager: {}, KeyboardInput: {clear() {}},
         LanguageManager: {getInputName: (type, index) => type + index},
         TouchInput: {isPressed: () => false, isTriggered: () => false},
-        ResourceHandler: {exists: () => false}, navigator: {getGamepads: () => pads},
+        Graphics: {printLoadingError() {}}, ResourceHandler: {exists: () => false},
+        navigator: {getGamepads: () => pads},
         OmoriControls: {refreshMapping() {}, setRemapping: state => extraButtons.push(state),
             visible: true, toggleVisibility() { this.visible = !this.visible; }},
         addEventListener: (name, callback) => { events[name] = callback; }
@@ -512,6 +513,41 @@ test('the remapped physical or touch confirm retries a stopped resource load wit
         send(true);
         Input.update();
         assert.equal(Input.isTriggered('ok'), true);
+    }
+});
+
+test('a Retry dialog discards queued gameplay presses and its confirm does not pass through', () => {
+    for (const source of ['native', 'touch', 'Android Back']) {
+        const {Graphics, Input, ResourceHandler, OmoriGamepad: pad, events} = game();
+        let waiting = false;
+        ResourceHandler.exists = () => waiting;
+        ResourceHandler.retry = () => { waiting = false; };
+        const send = indices => source === 'native'
+            ? pad.updateNativePad(7, 'Pad', indices.reduce((mask, i) => mask | (1 << i), 0), 0, 0)
+            : pad.setButtons(1, indices);
+
+        send([4]);
+        send([]); // A tap entered the queue just before the resource error stopped polling.
+        Graphics.printLoadingError('data/Map132.json');
+        waiting = true;
+        if (source === 'Android Back') events['omori-back']();
+        else {
+            send([1]);
+            send([]);
+        }
+        send([15]); // Keep Right held while using a second button to retry.
+        send([15, 0]);
+        assert.equal(waiting, false);
+        Input.update();
+        for (const action of ['pageup', 'cancel', 'ok']) {
+            assert.equal(Input.isPressed(action), false, source + ' leaked ' + action);
+        }
+        assert.equal(Input.dir4, 0, source + ' leaked Right');
+        send([]);
+        Input.update();
+        send([15]);
+        Input.update();
+        assert.equal(Input.dir4, 6, source + ' did not accept a fresh press');
     }
 });
 

@@ -14,6 +14,7 @@ function adaptFrameTiming(source) {
     const end = source.indexOf('static requestUpdate() {', start);
     if (start < 0 || end < 0) throw new Error('Android port could not locate the OMORI scene clock');
     return source.slice(0, start) + `static update(deltaTime) {
+            if (this._stopped) return;
             const elapsed = this._elapsedTime + Math.min(deltaTime, 2);
             const steps = Math.floor(elapsed + 1e-8);
             this._elapsedTime = Math.max(0, elapsed - steps);
@@ -22,7 +23,9 @@ function adaptFrameTiming(source) {
             try {
                 for (let i = 0; i < steps; i++) {
                     this.updateManagers();
+                    if (this._stopped) break;
                     this.updateMain();
+                    if (this._stopped) break;
                     // The last step advances this counter in Graphics.render.
                     if (i + 1 < steps && this.isFocus() && this.isCurrentSceneStarted()) {
                         Graphics.frameCount = (Graphics.frameCount + 1) % 1024;
@@ -139,6 +142,15 @@ function adaptResourceRetry(source) {
 ` + source.slice(end);
 }
 
+function useNativeErrorRecovery(source, signature, detail) {
+    return replaceRequired(source, signature, signature + `
+    if (window.OmoriHost && window.OmoriHost.reportFatalError) {
+        this._errorShowed = true;
+        window.OmoriHost.reportFatalError(String(${detail}));
+        return;
+    }`);
+}
+
 function adaptLoadingError(source) {
     const start = source.indexOf('Graphics.printLoadingError = function(url) {');
     const end = source.indexOf('\n};', start);
@@ -187,8 +199,9 @@ function adaptLoadingError(source) {
 };` + source.slice(end + 3);
     source = replaceRequired(source, "        this._errorPrinter.innerHTML = '';",
         "        this._errorPrinter.classList.remove('android-loading-error');\n        this._errorPrinter.innerHTML = '';");
-    return replaceRequired(source, '        this._errorPrinter.innerHTML = this._makeErrorHtml(name, message);',
+    source = replaceRequired(source, '        this._errorPrinter.innerHTML = this._makeErrorHtml(name, message);',
         "        this._errorPrinter.classList.remove('android-loading-error');\n        this._errorPrinter.innerHTML = this._makeErrorHtml(name, message);");
+    return useNativeErrorRecovery(source, 'Graphics.printError = function(name, message) {', 'name + ": " + message');
 }
 
 exports.transform = function transform(relativePath, source) {
@@ -218,6 +231,11 @@ exports.transform = function transform(relativePath, source) {
   const event = map.events[eventId];
   const page = event && event.pages[pageId - 1];
   if (page) this.setupChild(page.list, this.eventId());` + source.slice(end);
+    }
+    if (relativePath === 'js/plugins/YEP_CoreEngine.js') {
+        // The desktop fatal error view depends on Steam or the F5 restart shortcut.
+        return useNativeErrorRecovery(source, 'Graphics.printFullError = function(name, message, stack) {',
+            'stack || (name + ": " + message)');
     }
     if (relativePath === 'js/libs/pixi-picture.js') {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
@@ -295,8 +313,18 @@ exports.transform = function transform(relativePath, source) {
     }
     if (relativePath === 'js/plugins/Omori BASE.js') {
         // Use the stock vendor icon table for browser, Android and touchscreen controllers.
-        return replaceRequired(source, 'let gamepads = navigator.getGamepads();',
+        source = replaceRequired(source, 'let gamepads = navigator.getGamepads();',
             'let gamepads = OmoriGamepad.getGamepads();');
+        const start = source.indexOf('ConfigManager.restoreDefaultConfig = function() {');
+        const end = source.indexOf('\n}', start);
+        const defaults = source.indexOf('  ConfigManager.characterStrafe', start);
+        if (start < 0 || end < 0 || defaults < 0 || defaults >= end) {
+            throw new Error('Android port could not locate the settings reset');
+        }
+        // The save bridge can replace the old settings atomically without deleting them first.
+        const reset = replaceRequired(source.slice(defaults, end), 'ConfigManager.applyData(ConfigManager);',
+            'this.applyData(this);\n  return this.save();');
+        return source.slice(0, start) + 'ConfigManager.restoreDefaultConfig = function() {\n' + reset + source.slice(end);
     }
     if (relativePath === 'js/plugins/Omori Main Menu - Scene Options.js') {
         // Android fits the original canvas to its safe viewport and handles immersive mode itself.

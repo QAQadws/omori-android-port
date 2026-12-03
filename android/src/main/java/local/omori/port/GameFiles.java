@@ -39,16 +39,19 @@ public final class GameFiles {
     private final File saveDir;
     private final Runnable finish;
     private final Consumer<String> exportLetter;
+    private final Consumer<Boolean> recoverGame;
     private final Set<String> files = new HashSet<>();
     private final Map<String, String> foldedFiles = new HashMap<>();
     private final Map<String, Set<String>> children = new HashMap<>();
 
-    GameFiles(Context context, Runnable finish, Consumer<String> exportLetter) throws IOException, JSONException {
+    GameFiles(Context context, Runnable finish, Consumer<String> exportLetter,
+            Consumer<Boolean> recoverGame) throws IOException, JSONException {
         this.assets = context.getAssets();
         this.preferences = context.getSharedPreferences("omori", Context.MODE_PRIVATE);
         beginPage();
         this.finish = finish;
         this.exportLetter = exportLetter;
+        this.recoverGame = recoverGame;
         this.saveDir = new File(context.getFilesDir(), "save").getCanonicalFile();
         if (!saveDir.isDirectory() && !saveDir.mkdirs()) {
             throw new IOException("Cannot create the game save directory");
@@ -319,5 +322,11 @@ public final class GameFiles {
     @JavascriptInterface
     public void finishGame() {
         finish.run();
+    }
+
+    @JavascriptInterface
+    public void reportFatalError(String detail) {
+        Log.e("OmoriGame", "Game stopped: " + detail);
+        recoverGame.accept("en".equals(language));
     }
 }

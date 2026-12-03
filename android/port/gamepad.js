@@ -51,11 +51,15 @@
         });
     }
 
-    function retryLoad(index) {
+    function isRetryPending() {
+        return window.ResourceHandler && ResourceHandler.exists();
+    }
+
+    function retryLoad(pressed) {
         // MV stops its input polling when a resource load fails.
-        if (!window.Input || action(index) !== 'ok' || !window.ResourceHandler || !ResourceHandler.exists()) return false;
-        ResourceHandler.retry();
-        return true;
+        if (window.Input && pressed && virtual.buttons.some((_, i) => (pressed & (1 << i)) && action(i) === 'ok')) {
+            ResourceHandler.retry();
+        }
     }
 
     function visibilityButton() {
@@ -70,10 +74,11 @@
         const pressed = mask & ~pad.mask;
         pad.mask = mask;
         pad.suppressed &= mask;
-        if (pressed && window.ResourceHandler && ResourceHandler.exists()) {
-            for (let i = 0; i < pad.buttons.length; i++) {
-                if ((pressed & (1 << i)) && retryLoad(i)) pad.suppressed |= 1 << i;
-            }
+        if (isRetryPending()) {
+            // Do not replay ignored taps or held movement when the queue resumes.
+            pad.suppressed |= mask;
+            retryLoad(pressed);
+            return;
         }
         recordPresses(pad, pressed & ~pad.suppressed);
     }
@@ -152,7 +157,10 @@
 
     function tap(index) {
         if (!virtual.buttons[index]) return false;
-        if (retryLoad(index)) return false;
+        if (isRetryPending()) {
+            retryLoad(1 << index);
+            return false;
+        }
         recordPresses(virtual, 1 << index);
         return true;
     }
@@ -215,6 +223,13 @@
             mapped.clear();
             padActions.clear();
             refreshControls();
+        };
+
+        const printLoadingError = Graphics.printLoadingError;
+        Graphics.printLoadingError = function (url) {
+            Input.clear();
+            if (window.TouchInput && TouchInput.clear) TouchInput.clear();
+            return printLoadingError.call(this, url);
         };
 
         Input._pollGamepads = function () {

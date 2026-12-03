@@ -387,6 +387,36 @@ test('only fingers that started inside the game canvas count toward its two-fing
     await touch('touchEnd', []);
 });
 
+test('a pending resource retry does not queue taps on the game canvas', browserTestOptions, async t => {
+    const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
+    const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));
+    const {evaluate, resize, send} = await openFixture(t, stockTouch + `
+        window.Graphics = {pageToCanvasX:x=>x,pageToCanvasY:y=>y,isInsideCanvas:()=>true};
+        window.Utils = {isSupportPassiveEvent:()=>true};
+        window.retryPending = true;
+        window.ResourceHandler = {exists:()=>window.retryPending};
+        window.addEventListener('load',()=>TouchInput.initialize());`);
+    await resize(800, 400);
+    const point = {id:1, x:405, y:190};
+    async function tapCanvas() {
+        await send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[point]});
+        await send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+    }
+    await tapCanvas();
+    await evaluate('window.retryPending = false');
+    assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
+    await tapCanvas();
+    assert.equal(await evaluate('TouchInput.update(); TouchInput.isTriggered()'), true);
+
+    await send('Emulation.setTouchEmulationEnabled', {enabled:false});
+    await evaluate('window.retryPending = true');
+    const mouse = type => send('Input.dispatchMouseEvent', {type, x:point.x, y:point.y, button:'left', clickCount:1});
+    await mouse('mousePressed');
+    await evaluate('window.retryPending = false');
+    await mouse('mouseReleased');
+    assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
+});
+
 test('default header keeps the shoulders mirrored and gives the utilities their own touch targets', browserTestOptions, async t => {
     const {evaluate, point, tap, resize} = await openFixture(t);
     const selectors = [faceButton(4), faceButton(5), faceButton(8), '.layout-toggle', '.visibility-toggle'];

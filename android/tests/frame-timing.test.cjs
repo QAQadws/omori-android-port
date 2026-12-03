@@ -46,3 +46,21 @@ test('partial refreshes carry across rate changes and a long stall has bounded c
     manager.update(1);
     assert.equal(frames.length, 5);
 });
+
+test('an in-frame resource pause discards the remaining catch-up step', () => {
+    const {manager, frames, renders} = clock();
+    const step = manager.updateMain;
+    manager.updateMain = function () {
+        step.call(this);
+        this._stopped = true;
+    };
+    manager.update(2);
+    manager.update(2);
+    assert.equal(frames.length, 1);
+    assert.equal(renders(), 1);
+
+    manager.updateMain = step;
+    manager._stopped = false;
+    manager.update(1);
+    assert.equal(frames.length, 2);
+});

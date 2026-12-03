@@ -174,10 +174,15 @@
     function installGameTouches() {
         if (!window.TouchInput) return;
         const fingers = new Set();
+        const loadingError = () => window.ResourceHandler && ResourceHandler.exists();
         for (const phase of ['Start', 'Move', 'End', 'Cancel']) {
             const name = '_onTouch' + phase;
             const handle = TouchInput[name];
             TouchInput[name] = function (event) {
+                if (loadingError()) {
+                    if (phase === 'Start') event.preventDefault();
+                    return;
+                }
                 // MV's cancel gesture counts all fingers on the document. A finger
                 // that began on a black bar or an overlay stays out for its lifetime.
                 const changed = Array.from(event.changedTouches).filter(touch => {
@@ -194,6 +199,17 @@
                 return handle.call(this, {touches, changedTouches: changed, preventDefault: () => event.preventDefault()});
             };
         }
+        for (const name of ['_onMouseDown', '_onWheel']) {
+            const handle = TouchInput[name];
+            TouchInput[name] = function (event) {
+                if (!loadingError()) return handle.call(this, event);
+            };
+        }
+        const mouseUp = TouchInput._onMouseUp;
+        TouchInput._onMouseUp = function (event) {
+            // A release after Retry still needs a matching gameplay press.
+            if (!loadingError() && this._mousePressed) return mouseUp.call(this, event);
+        };
         const clear = TouchInput.clear;
         TouchInput.clear = function () { fingers.clear(); return clear.call(this); };
         window.addEventListener('blur', () => TouchInput.clear());

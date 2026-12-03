@@ -25,7 +25,7 @@ function methods(source, begin, end) {
 function movie() {
     const listeners = new Map();
     return {
-        paused: true, ended: false, currentTime: 0, duration: 15, plays: 0, pauses: 0, loads: 0, urls: [],
+        paused: true, ended: false, loop: false, currentTime: 0, duration: 15, plays: 0, pauses: 0, loads: 0, urls: [],
         networkState: 0, NETWORK_NO_SOURCE: 3,
         play() { this.plays++; this.paused = false; return Promise.resolve(); },
         pause() { this.pauses++; this.paused = true; },
@@ -355,7 +355,7 @@ function mapEventList(mapName, eventId, page) {
     return map.events[eventId].pages[page].list;
 }
 
-function whiteSpaceEvent(mapName, eventId, page) {
+function spriteMovieEvent(mapName, eventId, page, {start = 4, end = 13} = {}) {
     const fixture = game();
     const {context, Game_Interpreter, Graphics, SceneManager} = fixture;
     const list = mapEventList(mapName, eventId, page);
@@ -365,24 +365,24 @@ function whiteSpaceEvent(mapName, eventId, page) {
     SceneManager._scene.startFadeIn = () => {};
     context.$gameMessage = {isBusy: () => false};
     context.$gameScreen = {startFadeIn() {}, startTint: (_, duration) => tints.push(duration)};
-    context.AudioManager = {playSe() {}};
-    for (const [first, last] of [[222, 224], [230, 231], [250, 251]]) {
+    context.AudioManager = {fadeOutBgm() {}, playSe() {}};
+    for (const [first, last] of [[222, 224], [230, 231], [242, 243], [250, 251]]) {
         vm.runInContext(methods(objects, `Game_Interpreter.prototype.command${first} =`,
             `Game_Interpreter.prototype.command${last} =`), context);
     }
     const interpreter = new Game_Interpreter();
-    Object.assign(interpreter, {_list: list, _index: 4, _frameCount: 0, _freezeChecker: 0, _waitCount: 0, _waitMode: ''});
+    Object.assign(interpreter, {_list: list, _index: start, _frameCount: 0, _freezeChecker: 0, _waitCount: 0, _waitMode: ''});
     function tick(count = 1, current = interpreter) {
         for (let frame = 0; frame < count; frame++) {
             Graphics.frameCount++;
-            if (!SceneManager.stopped && current._index <= 13) current.update();
+            if (!SceneManager.stopped && current._index <= end) current.update();
         }
     }
     return {...fixture, interpreter, tick, tints};
 }
 
 test('the Map005 White Space event keeps its full fade and waits after delayed playback starts', () => {
-    const {interpreter, player, tick, tints} = whiteSpaceEvent('Map005.json', 128, 0);
+    const {interpreter, player, tick, tints} = spriteMovieEvent('Map005.json', 128, 0);
     tick(1);
     const texture = player.loadVideo('whitespace_something.webm');
     const {source} = texture.baseTexture;
@@ -403,7 +403,7 @@ test('the Map005 White Space event keeps its full fade and waits after delayed p
 
 test('the Map088 White Space event keeps waiting through failure and resumes its movie after restore', () => {
     const {Game_Interpreter, interpreter, player, tick, tints, scheduled, Graphics, SceneManager, ResourceHandler} =
-        whiteSpaceEvent('Map088.json', 6, 5);
+        spriteMovieEvent('Map088.json', 6, 5);
     tick(1);
     const texture = player.loadVideo('whitespace_something.webm');
     const {source} = texture.baseTexture;
@@ -427,6 +427,9 @@ test('the Map088 White Space event keeps waiting through failure and resumes its
     assert.equal(source.plays, 1);
 
     const restored = Object.assign(new Game_Interpreter(), JSON.parse(JSON.stringify(interpreter)));
+    // Android versions through .16 saved this wait with a dedicated string.
+    restored._waitMode = 'omoriWhiteSpaceMovieStart';
+    delete restored._omoriMovie;
     SceneManager.changeScene();
     SceneManager._scene.startFadeIn = () => {};
     assert.equal(player.getVideoById(1), undefined);
@@ -440,6 +443,59 @@ test('the Map088 White Space event keeps waiting through failure and resumes its
     assert.equal(restored._waitMode, '');
     assert.equal(player.getVideoById(1), undefined);
     assert.deepEqual(tints, [1, 30, 1]);
+});
+
+test('the Black Space Stump cutscene ignores the absent loop target and keeps all 620 frames after startup', () => {
+    for (const [page, start, play, stop] of [[1, 148, 150, 159], [2, 160, 161, 170]]) {
+        const {interpreter, player, tick, tints} = spriteMovieEvent('Map306.json', 2, page, {start, end: stop});
+        tick(21);
+        const clip = player.getVideoById(1).texture.baseTexture;
+        assert.equal(clip.source.loop, false);
+        assert.equal(interpreter._index, play + 3);
+        assert.deepEqual(tints, []);
+
+        tick(500);
+        clip._onCanPlay();
+        tick(60);
+        assert.equal(interpreter._index, play + 3);
+        assert.deepEqual(tints, []);
+
+        clip.source.currentTime = 1 / 30;
+        tick(1);
+        assert.deepEqual(tints, [1]);
+        assert.equal(interpreter._waitCount, 24); // MV's fade-in command has its own wait.
+        tick(25);
+        assert.equal(interpreter._waitCount, 619);
+        tick(619);
+        assert.equal(player.getVideoById(1).texture.baseTexture, clip);
+        tick(31);
+        assert.equal(player.getVideoById(1), undefined);
+        assert.deepEqual(tints, [1, 30]);
+    }
+});
+
+test('restoring the intro while a loop is starting restarts the same clip before its scripted wait', () => {
+    const {Game_Interpreter, interpreter, player, SceneManager, tick} =
+        spriteMovieEvent('Map001.json', 8, 1, {start: 20, end: 23});
+    tick(1);
+    const first = player.getVideoById(1).texture.baseTexture;
+    assert.equal(first.source.loop, true);
+    tick(230);
+    assert.equal(interpreter._index, 23);
+    assert.equal(interpreter._waitCount, 0);
+
+    const restored = Object.assign(new Game_Interpreter(), JSON.parse(JSON.stringify(interpreter)));
+    SceneManager.changeScene();
+    assert.equal(player.getVideoById(1), undefined);
+    tick(1, restored);
+    const resumed = player.getVideoById(1).texture.baseTexture;
+    assert.notEqual(resumed.source, first.source);
+    assert.equal(resumed.source.loop, true);
+    resumed._onCanPlay();
+    resumed.source.currentTime = 1 / 30;
+    tick(1, restored);
+    assert.equal(restored._waitCount, 206);
+    assert.equal(restored._waitMode, '');
 });
 
 test('simultaneous loading errors keep both movies paused until the last cancellation and foreground return', () => {

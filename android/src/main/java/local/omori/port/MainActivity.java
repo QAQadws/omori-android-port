@@ -66,7 +66,8 @@ public final class MainActivity extends Activity {
         fullscreen();
         try {
             GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish),
-                    name -> runOnUiThread(() -> chooseLetterDestination(name)));
+                    name -> runOnUiThread(() -> chooseLetterDestination(name)),
+                    english -> runOnUiThread(() -> showRecovery(game, english)));
             gameFiles = files;
             client = new GameWebClient(this, files, () -> {
                 if (controllers != null) controllers.resend();
@@ -181,7 +182,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showRecovery(WebView closed, boolean english) {
-        if (closed != game) return;
+        if (closed == null || closed != game) return;
         releaseGame();
         if (isFinishing() || isDestroyed()) return;
         LinearLayout panel = new LinearLayout(this);
@@ -191,8 +192,8 @@ public final class MainActivity extends Activity {
         TextView message = new TextView(this);
         message.setGravity(Gravity.CENTER);
         message.setTextColor(Color.WHITE);
-        message.setText(english ? "The game screen closed. You can load your last save from the title."
-                : "游戏画面已关闭。回到标题后可以读取上次的存档。");
+        message.setText(english ? "The game stopped. You can load your last save from the title."
+                : "游戏已停止。回到标题后可以读取上次的存档。");
         panel.addView(message);
         Button restart = new Button(this);
         restart.setText(english ? "Return to title" : "返回标题");

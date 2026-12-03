@@ -266,36 +266,45 @@
         };
     }
 
-    function waitForWhiteSpaceMovie(player) {
-        const name = 'whitespace_something.webm';
-        const waitMode = 'omoriWhiteSpaceMovieStart';
+    function waitForSpriteMovieStart(player) {
+        const waitMode = 'omoriSpriteMovieStart';
+        const legacyWaitMode = 'omoriWhiteSpaceMovieStart';
+        const create = /^\s*ysp\.VideoPlayer\.newVideo\((['"])([^'"]+)\1,\s*(\d+)\)\s*;?\s*$/;
+        const playById = /^\s*ysp\.VideoPlayer\.playVideoById\((\d+)\)\s*;?\s*$/;
         const command355 = Game_Interpreter.prototype.command355;
         const updateWaitMode = Game_Interpreter.prototype.updateWaitMode;
         Game_Interpreter.prototype.command355 = function () {
-            const start = this._index;
+            // Shipped events time their fades and sounds from two consecutive script lines.
+            // The play request can precede the first decoded frame on the WebView.
+            const match = create.exec(this.currentCommand().parameters[0]);
+            const playback = match && this.nextEventCode() === 655 &&
+                playById.exec(this._list[this._index + 1].parameters[0]);
             const result = command355.call(this);
-            // Both White Space events start this specific clip immediately before
-            // their fade and fixed waits. The same scripts exist in older saves.
-            if (this._index === start + 1 &&
-                    this._list[start].parameters[0].trim() === `ysp.VideoPlayer.newVideo('${name}', 1)` &&
-                    this.currentCommand().parameters[0].trim() === 'ysp.VideoPlayer.playVideoById(1)') {
-                this.setWaitMode(waitMode);
-            }
+            if (!playback || match[3] !== playback[1]) return result;
+            const [, , name, id] = match;
+            const clip = loadsByName.get(name);
+            if (!clip || !clip.users.has(player.getVideoById(id))) return result;
+            this._omoriMovie = {name, id, loop: clip.source.loop};
+            this.setWaitMode(waitMode);
             return result;
         };
         Game_Interpreter.prototype.updateWaitMode = function () {
-            if (this._waitMode !== waitMode) return updateWaitMode.call(this);
-            const video = player.getVideoById(1);
+            if (this._waitMode !== waitMode && this._waitMode !== legacyWaitMode) return updateWaitMode.call(this);
+            // Existing Android saves can still contain the dedicated White Space wait.
+            const {name, id, loop} = this._omoriMovie || {name: 'whitespace_something.webm', id: 1, loop: false};
+            const video = player.getVideoById(id);
             const clip = loadsByName.get(name);
             if (!clip || !clip.users.has(video)) {
                 // Sprite and decoder state are not serialized with an interpreter.
-                player.newVideo(name, 1);
-                player.playVideoById(1);
+                player.newVideo(name, id);
+                if (loop) player.setLoopById(id);
+                player.playVideoById(id);
                 return true;
             }
             const {source} = clip;
             if (clip.load.blocked || !clip.texture.baseTexture.hasLoaded ||
                     (source.paused && !source.ended) || source.currentTime <= 0) return true;
+            delete this._omoriMovie;
             this.setWaitMode('');
             return false;
         };
@@ -306,6 +315,7 @@
         const loadVideo = player.loadVideo;
         const newVideo = player.newVideo;
         const releaseVideo = player.releaseVideo;
+        const setLoopById = player.setLoopById;
         const clipsBySprite = new WeakMap();
         const playingSprites = new WeakSet();
         const spriteScenes = new WeakMap();
@@ -351,7 +361,11 @@
             return Array.from(loadsByName.values()).every(clip => !clip.requestedBy || isReady(clip));
         };
         waitForEventMovie(player);
-        waitForWhiteSpaceMovie(player);
+        waitForSpriteMovieStart(player);
+        player.setLoopById = function (id) {
+            // Several ending scripts pass 0 even though they created sprite 1.
+            if (this.getVideoById(id)) setLoopById.call(this, id);
+        };
         player.newVideo = function (name, id = 'video') {
             const replaced = this.getVideoById(id);
             this.loadVideo(name);
