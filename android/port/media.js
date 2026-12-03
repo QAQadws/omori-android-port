@@ -28,6 +28,46 @@
         transition.catch(error => console.warn('Could not change the game audio state', error));
     }
 
+    function installAudioCache() {
+        if (typeof AudioCache !== 'function') return;
+
+        function samples(buffer) {
+            const pcm = buffer._buffer;
+            return pcm ? pcm.length * pcm.numberOfChannels : 0;
+        }
+
+        AudioCache.prototype.truncateCache = function () {
+            const items = Object.values(this._items).sort((a, b) => b.touch - a.touch);
+            const held = new Set(items.filter(item => this.mustBeHeld(item) || item.buffer.isPlaying() ||
+                item.buffer === AudioManager._bgmBuffer || item.buffer === AudioManager._bgsBuffer ||
+                item.buffer === AudioManager._meBuffer));
+            // Count all decoded channels. Playing and reserved buffers may
+            // exceed the target while needed, leaving no room for idle entries.
+            let remaining = AudioCache.maxSize;
+            for (const item of held) remaining -= samples(item.buffer);
+            for (const item of items) {
+                if (held.has(item)) continue;
+                const size = samples(item.buffer);
+                if (size <= remaining) remaining -= size;
+                else delete this._items[item.key];
+            }
+        };
+
+        const onLoad = WebAudio.prototype._onLoad;
+        WebAudio.prototype._onLoad = function () {
+            // Start any queued playback before deciding which decoded buffers are idle.
+            onLoad.call(this);
+            AudioManager._cache.truncateCache();
+        };
+        for (const method of ['stopBgm', 'stopBgs', 'stopMe']) {
+            const stop = AudioManager[method];
+            AudioManager[method] = function () {
+                stop.apply(this, arguments);
+                this._cache.truncateCache();
+            };
+        }
+    }
+
     function play(source) {
         const load = loadsBySource.get(source);
         if (load && load.blocked) return;
@@ -83,19 +123,31 @@
         sync();
     }
 
-    function watchLoad(source, url, loadSource, onError) {
+    function watchLoad(source, url, loadSource, onError, required = true) {
         let listening = true;
         let failedAttempt = false;
         let resumeAt = 0;
         let queuedRetry;
         let retry = ResourceHandler.createLoader(url, reload);
-        const load = {blocked: false, fail, ready, dispose};
+        const load = {blocked: false, fail, ready, require, dispose};
         loadsBySource.set(source, load);
 
         function reload() {
             if (!listening || !load.blocked) return;
             failedAttempt = false;
             loadSource();
+        }
+
+        function retryFailure() {
+            const pending = ResourceHandler._reloaders.length;
+            retry();
+            queuedRetry = ResourceHandler._reloaders[pending];
+        }
+
+        function require() {
+            if (required) return;
+            required = true;
+            if (failedAttempt) retryFailure();
         }
 
         function fail() {
@@ -105,9 +157,7 @@
             load.blocked = true;
             if (!source.paused) source.pause();
             onError();
-            const pending = ResourceHandler._reloaders.length;
-            retry();
-            queuedRetry = ResourceHandler._reloaders[pending];
+            if (required) retryFailure();
         }
 
         function ready() {
@@ -125,6 +175,7 @@
         function cancelQueuedRetry() {
             const pending = ResourceHandler._reloaders;
             const index = pending.indexOf(queuedRetry);
+            queuedRetry = undefined;
             if (index < 0) return;
             pending.splice(index, 1);
             if (pending.length === 0) {
@@ -146,8 +197,8 @@
         const base = texture.baseTexture;
         const source = base.source;
         // Reuse the source and texture while a sprite may still be referencing them.
-        const load = watchLoad(source, 'movies/' + name, () => source.load(), () => { base.hasLoaded = false; });
-        const clip = {name, texture, source, users: new Set(), dispose};
+        const load = watchLoad(source, 'movies/' + name, () => source.load(), () => { base.hasLoaded = false; }, false);
+        const clip = {name, texture, source, users: new Set(), load, dispose};
         loadsByName.set(name, clip);
 
         function ready() {
@@ -171,6 +222,28 @@
         if (source.error || source.networkState === source.NETWORK_NO_SOURCE) load.fail();
     }
 
+    function waitForEventMovie(player) {
+        const command = Game_Interpreter.prototype.command111;
+        const preload = /^\s*ysp\.VideoPlayer\.loadVideo\((['"])([^'"]+)\1\)\s*;?\s*$/;
+        Game_Interpreter.prototype.command111 = function () {
+            if (this._params[0] === 12 && this._params[1].trim() === 'ysp.VideoPlayer.isReady()') {
+                // The shipped event lists, including ones restored from a save,
+                // use an unscoped check after loading the clip they need.
+                for (let i = this._index - 1; i >= 0; i--) {
+                    const entry = this._list[i];
+                    if (entry.code !== 355 && entry.code !== 655) continue;
+                    const match = preload.exec(entry.parameters[0]);
+                    if (!match) continue;
+                    const ready = player.isReady(match[2]);
+                    this._branch[this._indent] = ready;
+                    if (!ready) this.skipBranch();
+                    return true;
+                }
+            }
+            return command.call(this);
+        };
+    }
+
     function installSpriteMovies() {
         const player = ysp.VideoPlayer;
         const loadVideo = player.loadVideo;
@@ -179,6 +252,15 @@
         const clipsBySprite = new WeakMap();
         const playingSprites = new WeakSet();
         const spriteScenes = new WeakMap();
+
+        function requireClip(clip) {
+            clip.requestedBy = SceneManager._scene;
+            clip.load.require();
+        }
+
+        function isReady(clip) {
+            return !clip.load.blocked && clip.texture.baseTexture.hasLoaded;
+        }
 
         function removeSprite(video) {
             const clip = clipsBySprite.get(video);
@@ -202,11 +284,22 @@
             watchMovie(name, texture);
             return texture;
         };
+        player.isReady = function (name) {
+            if (name !== undefined) {
+                this.loadVideo(name);
+                const clip = loadsByName.get(name);
+                requireClip(clip);
+                return isReady(clip);
+            }
+            return Array.from(loadsByName.values()).every(clip => !clip.requestedBy || isReady(clip));
+        };
+        waitForEventMovie(player);
         player.newVideo = function (name, id = 'video') {
             const replaced = this.getVideoById(id);
             this.loadVideo(name);
             const video = newVideo.call(this, name, id);
             const clip = loadsByName.get(name);
+            requireClip(clip);
             clip.users.add(video);
             clipsBySprite.set(video, clip);
             spriteScenes.set(video, SceneManager._scene);
@@ -252,6 +345,9 @@
                     // Preloads may span map/battle transitions. Retire sprites owned by the old scene.
                     for (const [id, video] of Object.entries(player.getVideoMap())) {
                         if (spriteScenes.get(video) === previous) player.stopVideoById(id);
+                    }
+                    for (const clip of loadsByName.values()) {
+                        if (clip.requestedBy === previous && clip.users.size === 0) player.releaseVideo(clip.name);
                     }
                     if (fullscreen && fullscreen.scene === previous) endFullscreen(Graphics);
                 }
@@ -300,6 +396,7 @@
     }
 
     function install() {
+        installAudioCache();
         // These desktop hooks run every engine tick. Media changes now follow transitions.
         SceneManager.updateWebAudio = syncAudio;
         SceneManager.updateVideos = syncVideos;

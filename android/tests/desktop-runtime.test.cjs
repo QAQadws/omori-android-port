@@ -29,12 +29,13 @@ function game(options = {}) {
         ...options.host
     };
     const ctx = vm.createContext({
-        OmoriHost: host, document: {}, sessionStorage: {getItem: noop},
+        OmoriHost: host, document: {addEventListener: noop}, sessionStorage: {getItem: noop},
+        performance: {now: options.now || (() => 0)},
         addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
-        OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop},
+        OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop, setWindowActive: noop},
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
-        SceneManager: {catchException: error => errors.push(error)}, Scene_Boot: class {},
+        SceneManager: {catchException: error => errors.push(error), updateMain: noop}, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
         ResourceHandler: {createLoader: () => noop},
         StorageManager: {localFilePath: id => '/save/file' + id + '.rpgsave'},
@@ -51,6 +52,47 @@ function game(options = {}) {
     ctx.OmoriAndroid.start();
     return {ctx, host, files, loaded, errors};
 }
+
+test('the saved playtime counts foreground gameplay and ignores editor time and wall-clock changes', () => {
+    let monotonic = 100, wall = 1700000000000, editing = false;
+    const {ctx} = game({now: () => monotonic});
+    ctx.Date = {now: () => wall};
+    ctx.Game_System = class { initialize() {} onBeforeSave() {} };
+    ctx.Playtime_Manager = null;
+    ctx.OmoriControls = {isEditing: () => editing};
+    Object.assign(ctx.SceneManager, {_getTimeInMsWithoutMobileSafari: () => monotonic,
+        updateInputData: noop, requestUpdate: noop});
+    const filename = 'js/plugins/GTP_OmoriFixes.js';
+    const plugin = transform(filename, source(filename));
+    const start = plugin.indexOf('Playtime_Manager = class {');
+    const end = plugin.indexOf('\n\t}', plugin.indexOf('playtime() {', start)) + '\n\t}'.length;
+    vm.runInContext(plugin.slice(start, end), ctx);
+    const system = new ctx.Game_System();
+    system.initialize();
+    ctx.Playtime_Manager.clear();
+
+    monotonic += 2300;
+    assert.equal(system.playtime(), 2);
+    ctx.OmoriAndroid.setWindowActive(false);
+    monotonic += 900000;
+    wall -= 1800000;
+    ctx.OmoriAndroid.setWindowActive(true);
+    monotonic += 700;
+    editing = true;
+    ctx.SceneManager.updateMain();
+    monotonic += 20000;
+    editing = false;
+    ctx.SceneManager.updateMain();
+    monotonic += 1250;
+    system.onBeforeSave();
+    assert.equal(system._playtime, 4250);
+
+    system._playtime = -15000; // Old save produced after the system clock was changed.
+    monotonic += 2500;
+    assert.equal(system.playtime(), 2);
+    system.onBeforeSave();
+    assert.equal(system._playtime, 2500);
+});
 
 test('transfers publish RPG events and all tilesets together, ignoring an older outstanding map', async () => {
     let finishOldTileset;

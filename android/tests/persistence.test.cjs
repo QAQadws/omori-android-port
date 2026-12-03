@@ -14,7 +14,8 @@ function fixture() {
     const files = new Map(), times = new Map();
     let full = false;
     const ctx = vm.createContext({
-        console: {warn() {}}, Scene_Map: class { start() {} detachReservation() {this.released = true;} }, $gameTemp: {},
+        console: {warn() {}}, Scene_Map: class { start() {} detachReservation() {this.released = true;} },
+        Scene_OmoriFile: class {loadGame() {}}, $gameTemp: {},
         SceneManager: { catchException(error) {throw error;} }, Scene_OmoriTitleScreen: class {},
         LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
         $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
@@ -187,6 +188,8 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
         data => { data.map._mapId = 9999; },
         data => { data.map._events['@a'][6] = {}; },
         data => { data.player._followers = null; },
+        data => { data.player._followers._data = []; },
+        data => { data.player._followers._data['@a'][0] = null; },
         data => { data.eventData = {}; },
         data => { data._map_filterConArray = 12; } // An alias throws after replacing the globals.
     ]) {
@@ -241,6 +244,93 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.SceneManager._nextScene.start();
     assert.ok(!files.has(44));
     assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
+});
+
+test('ordinary loads can recover in the file menu after either late loading phase fails', () => {
+    const {ctx, read, files} = fixture();
+    const liveParty = {}, liveMap = {}, liveTiles = {}, work = [];
+    const controls = {followerControl: true, followerControlId: 2, followerStop: true, followerCollision: true};
+    Object.assign(ctx, {$gameParty: liveParty, $dataMap: liveMap, Graphics: {frameCount: 50},
+        Playtime_Manager: {accumulator: 10}, EXA: {FC: {...controls}},
+        SoundManager: {playLoad() {}, playBuzzer() {work.push('buzzer');}}});
+    Object.assign(ctx.AudioManager, {saveBgm: () => 'old bgm', saveBgs: () => 'old bgs',
+        replayBgm(value) {work.push(value);}, replayBgs(value) {work.push(value);}});
+    Object.assign(ctx.DataManager, {_lastAccessedId: 1, _tempTiledData: liveTiles});
+    ctx.ImageManager = {clearRequest() {work.push('clear');}};
+    ctx.Scene_Base = class {terminate() {}};
+    ctx.Scene_OmoriFile = class {
+        constructor() {
+            this._canLoad = true;
+            this._canSave = false;
+            this._promptWindow = {close() {}, deactivate() {}};
+        }
+        savefileId() {return 2;}
+        fadeOutAll() {}
+        fadeSpeed() {return 12;}
+        start() {this.active = true;}
+        startFadeIn() {this.visible = true;}
+        setup(save, load) {this._canSave = save; this._canLoad = load;}
+    };
+    ctx.SceneManager._stack = [ctx.Scene_OmoriTitleScreen];
+    ctx.SceneManager.goto = function (type) {this._nextScene = new type();};
+    const original = 'js/plugins/Omori Save & Load.js';
+    const file = transform(original, source(original));
+    for (const method of ['loadGame', 'terminate']) {
+        const start = file.indexOf('Scene_OmoriFile.prototype.' + method + ' = function(');
+        read(file.slice(start, file.indexOf('\n};', start) + 3));
+    }
+    let failAfterLoad = true;
+    ctx.DataManager.loadGame = id => {
+        ctx.$gameParty = {id};
+        ctx.DataManager._lastAccessedId = id;
+        ctx.$gameSystem = {versionId: () => 1, onAfterLoad() {
+            ctx.Graphics.frameCount = 200;
+            ctx.Playtime_Manager.accumulator = 100;
+            ctx.EXA.FC.followerControl = false;
+            if (failAfterLoad) throw Error('late load hook');
+        }};
+        return true;
+    };
+    ctx.$dataSystem.versionId = 1;
+    files.set(2, 'original bytes');
+    ctx.OmoriPersistence.install();
+    const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+    menu.loadGame();
+    assert.equal(menu._loadSuccess, true);
+    try { menu.terminate(); } catch (error) { ctx.SceneManager.catchException(error); }
+    assert.equal(ctx.SceneManager._scene, menu);
+    assert.equal(ctx.SceneManager._nextScene, null);
+    assert.equal(menu._canSelect, true);
+    assert.equal(menu.active, true);
+    assert.equal(menu.visible, true);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(ctx.Graphics.frameCount, 50);
+    assert.equal(ctx.Playtime_Manager.accumulator, 10);
+    assert.deepEqual(ctx.EXA.FC, controls);
+
+    failAfterLoad = false;
+    menu.loadGame();
+    menu.terminate();
+    const brokenMapScene = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    ctx.SceneManager._nextScene = null;
+    ctx.SceneManager._stack = [];
+    ctx.$dataMap = {};
+    ctx.DataManager._tempTiledData = {};
+    ctx.SceneManager.catchException(Error('map init'));
+    assert.equal(brokenMapScene.released, true);
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
+    assert.equal(ctx.SceneManager._nextScene._canLoad, true);
+    assert.equal(ctx.SceneManager._nextScene._canSave, false);
+    assert.deepEqual(ctx.SceneManager._stack, [ctx.Scene_OmoriTitleScreen]);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(ctx.$dataMap, liveMap);
+    assert.equal(ctx.DataManager._tempTiledData, liveTiles);
+    assert.equal(ctx.DataManager._lastAccessedId, 1);
+    assert.deepEqual(ctx.EXA.FC, controls);
+    assert.equal(files.get(2), 'original bytes');
+    assert.deepEqual(work, ['old bgm', 'old bgs', 'buzzer', 'old bgm', 'old bgs', 'clear', 'buzzer']);
+    assert.throws(() => ctx.SceneManager.catchException(Error('other error')), /other error/);
 });
 
 test('a settings write failure leaves the original language and document active until a retry succeeds', () => {
@@ -391,4 +481,35 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     ctx.SceneManager._nextScene.start();
     assert.equal(files.has(44), false);
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
+});
+
+test('checkpoint files never select an ordinary slot or publish menu metadata', () => {
+    const {ctx, files, read, set} = fixture();
+    const original = 'js/rpg_managers.js';
+    const manager = transform(original, source(original));
+    for (const method of ['latestSavefileId', 'isAnySavefileExists', 'saveGameWithoutRescue']) {
+        const start = manager.indexOf('DataManager.' + method + ' = function(');
+        read(manager.slice(start, manager.indexOf('\n};', start) + 3));
+    }
+    const preview = {actorData: {faceName: 'OMORI'}, timestamp: 100};
+    const slots = [null, preview];
+    slots[44] = {...preview, timestamp: 900};
+    set(0, JSON.stringify(slots));
+    set(1, 'normal');
+    set(44, 'first checkpoint');
+    ctx.DataManager.isThisGameFile = id => files.has(id);
+    assert.equal(ctx.DataManager.isAnySavefileExists(), true);
+    assert.equal(ctx.DataManager.latestSavefileId(), 1);
+    files.delete(1);
+    assert.equal(ctx.DataManager.isAnySavefileExists(), false);
+    assert.equal(ctx.DataManager.isThisGameFile(44), true);
+    ctx.JsonEx = JSON;
+    ctx.StorageManager.save = set;
+    ctx.DataManager.makeSaveContents = () => ({newCheckpoint: true});
+    ctx.DataManager._lastAccessedId = 3;
+    const globalInfo = files.get(0);
+    assert.equal(ctx.DataManager.saveGameWithoutRescue(44), true);
+    assert.equal(ctx.DataManager._lastAccessedId, 3);
+    assert.equal(files.get(0), globalInfo);
+    assert.equal(ctx.StorageManager.load(44), '{"newCheckpoint":true}');
 });

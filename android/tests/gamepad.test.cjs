@@ -71,6 +71,43 @@ function physical(id = 'Sony 054c', index = 0) {
         buttons: Array.from({length: 17}, () => ({pressed: false}))};
 }
 
+test('Android General options display and update only settings that affect the game', () => {
+    const yaml = require('../../js/libs/js-yaml-master');
+    for (const language of ['sc', 'en']) {
+        const text = yaml.safeLoad(read('languages/' + language + '/System.yaml')).plugins.optionsMenu.general;
+        const seed = {screenResolution: 1, fullScreen: false, gamepadTips: true, textSkip: false,
+            battleLogSpeed: 1, alwaysDash: true};
+        const context = vm.createContext({
+            ConfigManager: {...seed}, LanguageManager: {getPluginText: () => text}, SceneManager: {}
+        });
+        vm.runInContext([
+            'function Scene_OmoriTitleScreen() {}',
+            'SceneManager._scene = new Scene_OmoriTitleScreen();',
+            'SceneManager._scene.refreshCommandHints = function() { this.refreshed = true; };',
+            'function Window_OmoMenuOptionsGeneral() {}',
+            'var Window_Selectable = {prototype:{cursorRight() {},cursorLeft() {}}};',
+            ...['makeOptionsList', 'cursorRight', 'cursorLeft', 'processOptionCommand'].map(name =>
+                method(options, 'Window_OmoMenuOptionsGeneral.prototype.' + name))
+        ].join('\n'), context);
+        const menu = Object.assign(new context.Window_OmoMenuOptionsGeneral(), {
+            selected: 0, index() { return this.selected; }, updateCursor() {}
+        });
+        menu.makeOptionsList();
+        assert.deepEqual(Array.from(menu._optionsList, datum => datum.name),
+            ['gamepadTips', 'textSkip', 'battleLogSpeed', 'alwaysDash']);
+        for (let index = 0; index < menu._optionsList.length; index++) {
+            menu.selected = index;
+            menu.cursorRight();
+        }
+        assert.equal(context.SceneManager._scene.refreshed, true);
+        assert.deepEqual(context.ConfigManager, {...seed, gamepadTips: false, textSkip: true,
+            battleLogSpeed: 2, alwaysDash: false});
+        menu.selected = 0;
+        menu.cursorLeft();
+        assert.equal(context.ConfigManager.gamepadTips, true);
+    }
+});
+
 test('touch uses the stock bindings, reports raw indices and preserves taps between frames', () => {
     const {Input, OmoriGamepad: pad} = game();
     for (const [index, name] of Object.entries(Input.gamepadMapper)) {

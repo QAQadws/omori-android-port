@@ -129,6 +129,9 @@ function adaptGameLanguage(relativePath, source) {
             ['Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return -2;', 'Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return ' + select(-5, -2) + ';']
         ],
         'js/plugins/GTP_OmoriFixes.js': [
+            ['"오렌지 오아시스","橙子绿"', '"오렌지 오아시스","橙子绿洲"'],
+            ["let myLanguageIndex = ['en', 'jp', 'kr', 'sc'].indexOf(LanguageManager.defaultLanguage());",
+                "if (type === 'location' && name === '橙子绿') name = '橙子绿洲';\n\t\tlet myLanguageIndex = ['en', 'jp', 'kr', 'sc'].indexOf(LanguageManager.defaultLanguage());"],
             ['target.name() + targetSp + "无法变得更害怕了！\\r\\n"',
                 'tname + ' + select('" cannot be more AFRAID!\\r\\n"', '"无法变得更害怕了！\\r\\n"')],
             ['`${tname}无法变得${em}`', select("`${tname} can't get ${em}`", '`${tname}无法变得${em}`')],

@@ -133,6 +133,30 @@ test('cross-language loads and previews preserve the player name, even when it m
     assert.equal(data.loadSavefileInfo(3), null);
 });
 
+test('Orange Oasis save previews use the active locale for current and legacy names', () => {
+    const plugin = adaptGameLanguage(fixes, fs.readFileSync(path.join(project, fixes), 'utf8'));
+    const start = plugin.indexOf('DataManager.actorNamesPerLanguage =');
+    const end = plugin.indexOf('_old_loadGameWithoutRescue =', start);
+    const slotNames = ['橙子绿洲', '橙子绿', 'ORANGE OASIS'];
+    const slots = [null, ...slotNames.map(location => ({location,
+        actorData: {name: '橙子绿', faceName: '01_FA_OMORI_BATTLE'}}))];
+    const manager = {loadGlobalInfo: () => slots};
+    const language = {_language: 'sc', defaultLanguage() {return this._language;}, getMessageData: () => ({})};
+    const context = vm.createContext({DataManager: manager, LanguageManager: language, Game_Actor: function () {}, window: {}});
+    vm.runInContext(plugin.slice(start, end), context);
+    vm.runInContext(fs.readFileSync(path.join(project, 'android/port/language-game.js'), 'utf8'), context);
+    context.window.OmoriLanguageGame.start();
+    for (const [code, name] of [['sc', '橙子绿洲'], ['en', 'ORANGE OASIS']]) {
+        language._language = code;
+        for (let id = 1; id < slots.length; id++) {
+            const preview = manager.loadSavefileInfo(id);
+            assert.equal(preview.location, name);
+            assert.equal(preview.actorData.name, '橙子绿');
+        }
+    }
+    assert.deepEqual(slots.slice(1).map(slot => slot.location), slotNames);
+});
+
 test('title hints have room in English and the save and load buttons use the active language', () => {
     const tables = {en: ['SAVE', 'LOAD', 'YES', 'NO'], sc: ['保存', '加载', '是', '否']};
     const language = {

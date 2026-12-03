@@ -169,6 +169,33 @@ test('short landscape viewports keep both pads, the header and layout actions re
     assert.deepEqual(await Promise.all([point(face), point(dpad)]), original);
 });
 
+test('custom shoulder positions stay independently tappable when a short viewport compresses them', browserTestOptions, async t => {
+    const {evaluate, point, resize, tap, drag, reload} = await openFixture(t);
+    const shoulder = faceButton(4), view = faceButton(8);
+    await resize(800, 400);
+    await tap('.layout-toggle');
+    for (const [selector, y] of [[shoulder, 95], [view, 154]]) {
+        const start = await point(selector);
+        await drag(selector, 70 - start.x, y - start.y);
+    }
+    await tap('.layout-done');
+    const saved = await evaluate(readStorage);
+    const wide = await Promise.all([point(shoulder), point(view)]);
+    near(wide[0].y, 95, 'saved shoulder position');
+    near(wide[1].y, 154, 'saved View position');
+
+    await resize(510, 160);
+    await reload();
+    await evaluate('presses.length = 0');
+    await tap(shoulder);
+    await tap(view);
+    assert.deepEqual(await evaluate('presses'), [4, 8]);
+    assert.deepEqual(await evaluate(readStorage), saved);
+
+    await resize(800, 400);
+    assert.deepEqual(await Promise.all([point(shoulder), point(view)]), wide);
+});
+
 test('only fingers that started inside the game canvas count toward its two-finger cancel', browserTestOptions, async t => {
     const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
     const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));
@@ -293,8 +320,9 @@ test('face buttons move as one diamond and both pad sizes persist independently'
         near(p.y, moved[i].y - 8, 'drag from the empty center');
     });
     await drag(dpad, 75, -15);
-    await drag(faceButton(4), 28, 38);
-    near((await point(faceButton(4))).x, initialLB.x + 28, 'shoulder still moves independently');
+    // Move beyond View's hit target, since shoulder edits now avoid other buttons.
+    await drag(faceButton(4), 74, 38);
+    near((await point(faceButton(4))).x, initialLB.x + 74, 'shoulder still moves independently');
     near((await point(dpad)).x, initialDpad.x + 75, 'direction pad drag');
 
     await sliderEnd(faceSize, -1);

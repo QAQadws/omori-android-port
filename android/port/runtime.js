@@ -6,6 +6,32 @@
     const language = host.gameLanguage();
     const reloadKey = 'omori.languageReload';
     let switching = false;
+    let windowActive = true;
+    let foregroundSince = null;
+    let foregroundTime = 0;
+
+    function isEditingLayout() {
+        return Boolean(window.OmoriControls && OmoriControls.isEditing());
+    }
+
+    function playtimeNow() {
+        const now = performance.now();
+        if (windowActive && !document.hidden && !isEditingLayout()) {
+            if (foregroundSince === null) foregroundSince = now;
+            return foregroundTime + now - foregroundSince;
+        }
+        if (foregroundSince !== null) {
+            foregroundTime += now - foregroundSince;
+            foregroundSince = null;
+        }
+        return foregroundTime;
+    }
+
+    function setWindowActive(active) {
+        windowActive = active;
+        playtimeNow();
+        if (window.OmoriAndroidMedia) OmoriAndroidMedia.setWindowActive(active);
+    }
 
     window.OmoriLocale = {
         current: () => language,
@@ -326,6 +352,8 @@
         Game_Interpreter.prototype.videoFileExt = () => '.webm';
         SceneManager.terminate = () => host.finishGame();
         OmoriAndroidMedia.install();
+        setWindowActive(windowActive);
+        document.addEventListener('visibilitychange', playtimeNow);
         SceneManager.initSteamworks = function () { this._steamInitialized = false; };
         // Android sizes the Activity; Graphics already listens for WebView resize.
         Scene_Boot.prototype.initNWScreen = function () {};
@@ -336,8 +364,13 @@
         };
 
         const updateMain = SceneManager.updateMain;
+        let editingLayout = false;
         SceneManager.updateMain = function () {
-            const editing = Boolean(window.OmoriControls && OmoriControls.isEditing());
+            const editing = isEditingLayout();
+            if (editing !== editingLayout) {
+                editingLayout = editing;
+                playtimeNow();
+            }
             OmoriAndroidMedia.setEditing(editing);
             if (!editing) return updateMain.call(this);
             // Keep button releases current and discard time spent arranging controls.
@@ -351,5 +384,5 @@
         });
     }
 
-    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap };
+    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap, playtimeNow, setWindowActive };
 })();

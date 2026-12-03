@@ -83,3 +83,23 @@ test('a failed preference save leaves the selected language available to retry',
     assert.equal(menu.active, true);
     assert.match(menu._helpWindow.text, /重试/);
 });
+
+test('previously generated ending letters can be selected for export from the title', () => {
+    const {menu, context} = setup('sc');
+    assert.equal(menu.findSymbol('letters'), -1);
+    const exported = [];
+    context.OmoriHost = {
+        list: () => JSON.stringify(['file1.rpgsave', '___for_QA___.txt', '___for_NAME___.txt', '___for_../invalid___.txt']),
+        exportEndingLetter: name => { exported.push(name); return true; }
+    };
+    menu.refresh();
+    menu.selectSymbol('letters');
+    menu.callOkHandler();
+    assert.deepEqual(Array.from(menu._list, entry => entry.name), ['QA', 'NAME']);
+    menu.selectExt('___for_NAME___.txt');
+    menu.callOkHandler();
+    assert.deepEqual(exported, ['___for_NAME___.txt']);
+    assert.equal(menu.active, true);
+    menu.callCancelHandler();
+    assert.equal(menu.currentSymbol(), 'letters');
+});

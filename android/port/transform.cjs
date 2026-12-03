@@ -95,6 +95,9 @@ exports.transform = function transform(relativePath, source) {
     }
     if (relativePath === 'js/rpg_core.js') return adaptAudioLoading(source);
     if (relativePath === 'js/rpg_managers.js') {
+        // The single-use checkpoint is loaded directly, without menu metadata.
+        source = replaceRequired(source, '    StorageManager.save(savefileId, json);',
+            '    StorageManager.save(savefileId, json);\n    if (savefileId === 44) return true;');
         // saveGameWithoutRescue replaces this slot's preview on its next line.
         source = replaceRequired(source, 'var globalInfo = this.loadGlobalInfo() || [];',
             'var globalInfo = this.loadGlobalInfo(savefileId) || [];');
@@ -110,6 +113,11 @@ exports.transform = function transform(relativePath, source) {
     }
     if (relativePath === 'js/plugins/GTP_OmoriFixes.js') {
         source = adaptFrameTiming(source);
+        source = replaceRequired(source, 'return Date.now();', 'return OmoriAndroid.playtimeNow();');
+        source = replaceRequired(source, 'this._playtime = this._playtime + saveTime;',
+            'this._playtime = Math.max(0, this._playtime || 0) + saveTime;');
+        source = replaceRequired(source, 'return super.playtime();', 'return Math.floor(Playtime_Manager.saveTime() / 1000);');
+        source = replaceRequired(source, 'snap - acc + this._playtime', 'snap - acc + Math.max(0, this._playtime)');
         source = replaceRequired(source, 'Permanent_Manager.load();',
             'OmoriPersistence.installCutscenes(Permanent_Manager);\n\tPermanent_Manager.load();');
         // The late-game letter normally appears beside the desktop executable.
@@ -144,11 +152,33 @@ exports.transform = function transform(relativePath, source) {
             'let gamepads = OmoriGamepad.getGamepads();');
     }
     if (relativePath === 'js/plugins/Omori Main Menu - Scene Options.js') {
-        source = replaceRequired(source, 'let gamepad = navigator.getGamepads()[Input._lastGamepad];',
-            'let gamepad = OmoriGamepad.getGamepads()[Input._lastGamepad];');
-        // The desktop fullscreen workaround only applies to browser GamepadButton accessors.
-        source = replaceRequired(source, 'Object.defineProperty(button, "pressed", descriptor);',
-            'if (descriptor) Object.defineProperty(button, "pressed", descriptor);');
+        // Android fits the original canvas to its safe viewport and handles immersive mode itself.
+        const begin = source.indexOf('Window_OmoMenuOptionsGeneral.prototype.makeOptionsList =');
+        const end = source.indexOf('function Window_OmoMenuOptionsAudio()', begin);
+        if (begin < 0 || end < 0) throw new Error('Android port could not locate the General options');
+        let general = source.slice(begin, end);
+        general = replaceRequired(general, 'var options = Object.keys(text);',
+            "var options = Object.keys(text).filter(name => name !== 'screenResolution' && name !== 'fullScreen');");
+        general = replaceRequired(general, 'var option = {header:', 'var option = {name: name, header:');
+        const update = general.indexOf('Window_OmoMenuOptionsGeneral.prototype.update =');
+        const updateEnd = general.indexOf('\n};', update);
+        if (update < 0 || updateEnd < 0) throw new Error('Android port could not locate the desktop fullscreen hook');
+        general = general.slice(0, update) +
+            'Window_OmoMenuOptionsGeneral.prototype.update = Window_Selectable.prototype.update;' + general.slice(updateEnd + 3);
+        const newline = general.includes('\r\n') ? '\r\n' : '\n';
+        const resolutionGuard = ['  if(this.index() === 0 && !Graphics._isFullScreen()) {',
+            '    SoundManager.playBuzzer();', '    return;', '  }'].join(newline);
+        general = replaceRequired(replaceRequired(general, resolutionGuard, ''), resolutionGuard, '');
+        const desktop = general.indexOf('    case 0: // Screen Resolution');
+        const gamepadTips = general.indexOf('    case 2:', desktop);
+        if (desktop < 0 || gamepadTips < 0) throw new Error('Android port could not locate the desktop display settings');
+        general = general.slice(0, desktop) + general.slice(gamepadTips);
+        general = replaceRequired(general, 'switch (index) {', 'switch (data.name) {');
+        general = replaceRequired(general, 'case 2:', "case 'gamepadTips':");
+        general = replaceRequired(general, 'case 3: ConfigManager.textSkip', "case 'textSkip': ConfigManager.textSkip");
+        general = replaceRequired(general, 'case 4: ConfigManager.battleLogSpeed', "case 'battleLogSpeed': ConfigManager.battleLogSpeed");
+        general = replaceRequired(general, 'case 5: ConfigManager.alwaysDash', "case 'alwaysDash': ConfigManager.alwaysDash");
+        source = source.slice(0, begin) + general + source.slice(end);
         // Accept B as a binding even for a tap shorter than one game frame.
         // A real keyboard Escape can still dismiss the prompt.
         return replaceRequired(source, "if (Input.isTriggered('cancel')) {",

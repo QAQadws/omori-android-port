@@ -112,6 +112,7 @@
         // Older saves may predate these additions. Keep explicitly damaged values detectable.
         if (!('selfVariables' in contents)) contents.selfVariables = new Game_SelfVariables();
         if (!('eventData' in contents)) contents.eventData = new Game_EventData();
+        const followers = contents.player._followers;
         if (!(contents.selfVariables instanceof Game_SelfVariables) || !record(contents.selfVariables._data) ||
             !(contents.eventData instanceof Game_EventData) || !record(contents.eventData._data) ||
             !record(contents.selfSwitches._data) || !Array.isArray(contents.switches._data) ||
@@ -120,7 +121,8 @@
             !Array.isArray(contents.map._vehicles) || contents.map._vehicles.some(vehicle => !(vehicle instanceof Game_Vehicle)) ||
             contents.map._events.some(event => event != null && !(event instanceof Game_Event)) ||
             !(contents.map._interpreter instanceof Game_Interpreter) ||
-            !(contents.player._followers instanceof Game_Followers) || !Array.isArray(contents.player._followers._data)) {
+            !(followers instanceof Game_Followers) || !Array.isArray(followers._data) || !followers._data.length ||
+            Array.from(followers._data).some(follower => !(follower instanceof Game_Follower))) {
             throw new Error('Invalid game data in save');
         }
         const id = contents.player.isTransferring() ? contents.player.newMapId() : contents.map.mapId();
@@ -130,6 +132,7 @@
     }
 
     let checkpoint;
+    let ordinaryLoad;
 
     function captureSession() {
         const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
@@ -156,6 +159,75 @@
         Graphics.frameCount = failed.frameCount;
         AudioManager.stopAll();
         manager.goto(Scene_OmoriTitleScreen);
+    }
+
+    function restoreFileScene(manager, failed, error) {
+        ordinaryLoad = undefined;
+        console.warn('Could not finish loading the selected save', error);
+        failed.restore();
+        if (manager._scene === failed.source) {
+            // The file scene is still intact if its onAfterLoad hook threw.
+            manager._nextScene = null;
+            failed.source._loadSuccess = false;
+            failed.source._canSelect = true;
+            failed.source._promptWindow.close();
+            failed.source._promptWindow.deactivate();
+            failed.source.start();
+            failed.source.startFadeIn(failed.source.fadeSpeed(), false);
+        } else {
+            // A partly initialized map cannot safely execute its terminate hook.
+            manager._scene = null;
+            manager._sceneStarted = false;
+            failed.target.detachReservation();
+            ImageManager.clearRequest();
+            manager.goto(Scene_OmoriFile);
+            manager._nextScene.setup(failed.source._canSave, failed.source._canLoad);
+        }
+        SoundManager.playBuzzer();
+    }
+
+    function installOrdinaryLoad() {
+        const load = Scene_OmoriFile.prototype.loadGame;
+        Scene_OmoriFile.prototype.loadGame = function () {
+            const restoreSession = captureSession();
+            const frameCount = Graphics.frameCount;
+            const playtime = Playtime_Manager.accumulator;
+            const dataMap = $dataMap;
+            const tiled = DataManager._tempTiledData;
+            const tiledLoaded = DataManager._tiledLoaded;
+            const mapLoader = DataManager._mapLoader;
+            const stack = SceneManager._stack.slice();
+            const previousClass = SceneManager._previousClass;
+            const controls = EXA.FC;
+            const {followerControl, followerControlId, followerStop, followerCollision} = controls;
+            const bgm = AudioManager.saveBgm();
+            const bgs = AudioManager.saveBgs();
+            const restore = () => {
+                restoreSession();
+                Graphics.frameCount = frameCount;
+                Playtime_Manager.accumulator = playtime;
+                $dataMap = dataMap;
+                DataManager._tempTiledData = tiled;
+                DataManager._tiledLoaded = tiledLoaded;
+                DataManager._mapLoader = mapLoader;
+                SceneManager._stack = stack;
+                SceneManager._previousClass = previousClass;
+                Object.assign(controls, {followerControl, followerControlId, followerStop, followerCollision});
+                AudioManager.replayBgm(bgm);
+                AudioManager.replayBgs(bgs);
+            };
+
+            const pending = {source: this, target: null, restore};
+            try {
+                load.call(this);
+                if (this._loadSuccess) {
+                    pending.target = SceneManager._nextScene;
+                    ordinaryLoad = pending;
+                }
+            } catch (error) {
+                restoreFileScene(SceneManager, pending, error);
+            }
+        };
     }
 
     function resumeHangmanCheckpoint(boot) {
@@ -205,10 +277,16 @@
         DataManager.isThisGameFile = function (id) {
             return id === 44 ? StorageManager.exists(id) : isGameFile.call(this, id);
         };
+        installOrdinaryLoad();
         const catchException = SceneManager.catchException;
         SceneManager.catchException = function (error) {
             if (checkpoint && checkpoint.scene && checkpoint.scene === this._scene) {
                 abandonCheckpoint(this, error);
+                return;
+            }
+            if (ordinaryLoad && (this._scene === ordinaryLoad.target ||
+                    (this._scene === ordinaryLoad.source && this._nextScene === ordinaryLoad.target))) {
+                restoreFileScene(this, ordinaryLoad, error);
                 return;
             }
             return catchException.call(this, error);
@@ -216,6 +294,7 @@
         const startMap = Scene_Map.prototype.start;
         Scene_Map.prototype.start = function () {
             startMap.call(this);
+            if (ordinaryLoad && ordinaryLoad.target === this) ordinaryLoad = undefined;
             if (checkpoint && checkpoint.scene === this) {
                 checkpoint = undefined;
                 try {
@@ -236,20 +315,25 @@
         const loadGame = DataManager.loadGame;
         DataManager.loadGame = function (id) {
             const restore = captureSession();
+            const previousId = this._lastAccessedId;
             let loaded = false;
             try {
                 loaded = loadGame.call(this, id);
                 return loaded;
             } finally {
                 if (!loaded) restore();
+                else if (id === 44) this._lastAccessedId = previousId;
             }
         };
 
         const recovered = new Map();
         DataManager.loadGlobalInfo = function (slotBeingWritten) {
             const info = readJson(0);
-            const slots = Array.isArray(info) ? info : [];
-            for (let id = 1; id <= this.maxSavefiles(); id++) {
+            const maxSlots = this.maxSavefiles();
+            // Older global indexes can contain slot 44. Keep menu scans inside
+            // the ordinary slots; the Hangman resume checks its file directly.
+            const slots = Array.isArray(info) ? info.slice(0, maxSlots + 1) : [];
+            for (let id = 1; id <= maxSlots; id++) {
                 if (id === slotBeingWritten) continue;
                 if (!StorageManager.exists(id)) {
                     delete slots[id];

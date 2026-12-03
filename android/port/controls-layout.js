@@ -228,7 +228,7 @@
             el.style.removeProperty('--control-y');
         }
 
-        function updatePosition(id, el) {
+        function preparePosition(id, el) {
             const pos = current.positions[id];
             let spacer = spacers.get(id);
             if (!pos) {
@@ -254,15 +254,28 @@
                 spacer.style.width = area.width + 'px';
                 spacer.style.height = area.height + 'px';
             }
-            const x = area.left + pos.x * area.dx, y = area.top + pos.y * area.dy;
-            place(el, fit(x, y, area, [tools.getBoundingClientRect()]) || {x, y});
+            const point = {x: area.left + pos.x * area.dx, y: area.top + pos.y * area.dy};
+            // Take moved buttons out of the grid before measuring fixed buttons.
+            place(el, point);
+            return {el, area, point};
         }
 
         function updatePositions() {
-            targets.forEach((el, id) => { if (!groupIds.includes(id)) updatePosition(id, el); });
+            const moved = [];
+            for (const [id, el] of targets) {
+                if (groupIds.includes(id)) continue;
+                const placement = preparePosition(id, el);
+                if (placement) moved.push(placement);
+            }
             if (root.classList.contains('is-collapsed')) return;
             const reserved = [tools.getBoundingClientRect(), ...Array.from(
-                root.querySelectorAll('.shoulders button:not([hidden])'), el => el.getBoundingClientRect())];
+                root.querySelectorAll('.shoulders button:not([hidden]):not(.is-positioned)'), el => el.getBoundingClientRect())];
+            // Resolve compressed positions for this viewport without rewriting the saved layout.
+            for (const {el, area, point} of moved) {
+                const available = fit(point.x, point.y, area, reserved);
+                if (available) place(el, available);
+                reserved.push(el.getBoundingClientRect());
+            }
             for (const id of groupIds) {
                 const el = targets.get(id);
                 const pos = current.positions[id];

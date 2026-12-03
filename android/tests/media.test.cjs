@@ -12,6 +12,8 @@ const coreFile = 'js/rpg_core.js';
 const originalCore = fs.readFileSync(path.join(__dirname, '../..', coreFile), 'utf8');
 const core = transform(coreFile, originalCore);
 const yspScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YSP_VideoPlayer.js'), 'utf8');
+const objects = fs.readFileSync(path.join(__dirname, '../../js/rpg_objects.js'), 'utf8');
+const preloadScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/Aetherflow_PreloadEverything.js'), 'utf8');
 
 function methods(source, begin, end) {
     return source.slice(source.indexOf(begin), source.indexOf(end, source.indexOf(begin)));
@@ -38,7 +40,7 @@ function movie() {
     };
 }
 
-function game() {
+function game(audioGlobals = {}) {
     const events = new Map();
     const document = {
         hidden: false,
@@ -95,10 +97,11 @@ function game() {
     }
     const SceneManager = {changeScene() { this._scene = scene(); },
         stop() { this.stopped = true; }, resume() { this.stopped = false; }};
+    function Game_Interpreter() { this._branch = {}; this._indent = 0; }
     const scheduled = [];
     const window = {};
     const context = vm.createContext({window, document, Graphics, SceneManager, WebAudio, PIXI,
-        Sprite: PIXI.Sprite, Spriteset_Base,
+        Sprite: PIXI.Sprite, Spriteset_Base, Game_Interpreter, ...audioGlobals,
         setTimeout: callback => scheduled.push(callback)});
     vm.runInContext(yspScript, context);
     context.ysp = window.ysp;
@@ -106,13 +109,20 @@ function game() {
     SceneManager.changeScene();
     vm.runInContext(methods(core, 'Graphics.playVideo =', 'Graphics.isVideoPlaying ='), context);
     vm.runInContext(originalCore.slice(originalCore.indexOf('function ResourceHandler() {')), context);
+    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.skipBranch =', 'Game_Interpreter.prototype.currentCommand ='), context);
+    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command111 =', 'Game_Interpreter.prototype.command112 ='), context);
+    if (audioGlobals.AudioManager) {
+        vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
+        vm.runInContext(methods(core, 'WebAudio.prototype._onLoad =', 'WebAudio.prototype._readLoopComments ='), context);
+    }
     vm.runInContext(script, context);
     const media = window.OmoriAndroidMedia;
     media.install();
-    WebAudio._setupEventHandlers();
+    context.WebAudio._context = audio;
+    context.WebAudio._setupEventHandlers();
     audio.calls.length = 0;
     return {media, document, WebAudio, audio, Graphics, SceneManager, cache, player, scheduled,
-        ResourceHandler: context.ResourceHandler};
+        Game_Interpreter, ResourceHandler: context.ResourceHandler, AudioCache: context.AudioCache};
 }
 
 test('opening the layout editor keeps audio and both movie clocks paused across Android focus changes', () => {
@@ -189,6 +199,7 @@ test('persistent movie failures show MV Retry and a successful reload clears the
     const {player, scheduled, Graphics, SceneManager, ResourceHandler} = game();
     const texture = player.loadVideo('credits.webm').baseTexture;
     const source = texture.source;
+    assert.equal(player.isReady('credits.webm'), false);
     source.emit('error');
     for (let attempt = 0; attempt < 3; attempt++) {
         scheduled.shift()();
@@ -209,6 +220,7 @@ test('persistent movie failures show MV Retry and a successful reload clears the
 test('releasing a failed movie cancels its pending retry', () => {
     const {player, scheduled, SceneManager, ResourceHandler} = game();
     const source = player.loadVideo('preloaded.webm').baseTexture.source;
+    assert.equal(player.isReady('preloaded.webm'), false);
     source.emit('error');
     player.releaseVideo('preloaded.webm');
     const retiredLoads = source.loads;
@@ -220,6 +232,7 @@ test('releasing a failed movie cancels its pending retry', () => {
     assert.equal(player.isReady(), true);
 
     const exhausted = player.loadVideo('abandoned.webm').baseTexture.source;
+    assert.equal(player.isReady('abandoned.webm'), false);
     exhausted.emit('error');
     for (let attempt = 0; attempt < 3; attempt++) {
         scheduled.shift()();
@@ -230,6 +243,60 @@ test('releasing a failed movie cancels its pending retry', () => {
     player.releaseVideo('abandoned.webm');
     assert.equal(ResourceHandler.exists(), false);
     assert.equal(SceneManager.stopped, false);
+});
+
+test('an optional bad ending preload cannot stop a different scene or block its good ending wait', () => {
+    const {player, scheduled, SceneManager, Game_Interpreter, ResourceHandler} = game();
+    const hospital = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/Map390.json'), 'utf8'));
+    const bad = 'Bad End Credits Draft 4.webm';
+    const good = 'Good End Credits Draft 5.webm';
+    const parallel = hospital.events[22].pages[1];
+    assert.deepEqual(parallel.list[1].parameters, [`ysp.VideoPlayer.loadVideo('${bad}')`]);
+    const unused = player.loadVideo(bad).baseTexture.source;
+    unused.emit('error');
+    assert.equal(scheduled.length, 0);
+    SceneManager.changeScene();
+    const loadedGood = player.loadVideo(good).baseTexture;
+    loadedGood._onCanPlay();
+    let wait = new Game_Interpreter();
+    wait._list = hospital.events[12].pages[1].list;
+    wait._index = 86;
+    wait._indent = wait._list[wait._index].indent;
+    wait._params = wait._list[wait._index].parameters;
+    assert.equal(wait.command111(), true);
+    assert.equal(wait._branch[wait._indent], true);
+    assert.equal(player.isReady(), true);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.notEqual(SceneManager.stopped, true);
+
+    wait = new Game_Interpreter();
+    wait._list = hospital.events[11].pages[0].list;
+    wait._index = 20;
+    wait._indent = wait._list[wait._index].indent;
+    wait._params = wait._list[wait._index].parameters;
+    assert.equal(wait.command111(), true);
+    assert.equal(wait._branch[wait._indent], false);
+    assert.equal(scheduled.length, 1);
+    scheduled.shift()();
+    assert.equal(unused.loads, 1);
+    unused.emit('canplay');
+    wait._index = 20;
+    wait.command111();
+    assert.equal(wait._branch[wait._indent], true);
+});
+
+test('leaving a scene cancels the retry of its required movie, even before a sprite exists', () => {
+    const {player, SceneManager, scheduled, ResourceHandler} = game();
+    const source = player.loadVideo('bookcase.webm').baseTexture.source;
+    assert.equal(player.isReady('bookcase.webm'), false);
+    source.emit('error');
+    SceneManager.changeScene();
+    const retiredLoads = source.loads;
+    scheduled.shift()();
+    source.emit('error');
+    assert.equal(source.loads, retiredLoads);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(player.isReady(), true);
 });
 
 test('fullscreen loading failures keep the event waiting until Retry really plays the requested movie', () => {
@@ -361,4 +428,59 @@ test('MV Web Audio retries HTTP and decoder failures and can still play the same
     assert.equal(played, true);
     assert.ok(requests.every(request => request.url === url));
     await Promise.resolve();
+});
+
+test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {
+    function WebAudio() { this._loadListeners = []; }
+    WebAudio.prototype.isReady = function () { return Boolean(this._buffer); };
+    WebAudio.prototype.isPlaying = function () { return Boolean(this._playing); };
+    WebAudio.prototype.play = function () {
+        if (this.isReady()) this._playing = true;
+        else this._loadListeners.push(() => this.play());
+    };
+    WebAudio.prototype.stop = function () { this._playing = false; this._loadListeners.length = 0; };
+    const AudioManager = {
+        _path: 'audio/',
+        audioFileExt: () => '.ogg',
+        isCurrentBgm(bgm) { return this._currentBgm?.name === bgm.name; },
+        updateBgmParameters() {},
+        updateCurrentBgm(bgm) { this._currentBgm = bgm; },
+        stopBgm() { this._bgmBuffer?.stop(); this._bgmBuffer = null; },
+        stopBgs() {}, stopMe() {}
+    };
+    let clock = 0;
+    const {AudioCache} = game({AudioManager, WebAudio, Date: {now: () => ++clock},
+        Aetherflow: {Param: {AudioCacheSize: 20_000_000}},
+        Utils: {generateRuntimeId: () => ++clock}, Decrypter: {hasEncryptedAudio: false}});
+    function decode(audio, length, numberOfChannels = 2) {
+        audio._buffer = {length, numberOfChannels};
+        audio._onLoad();
+    }
+    function play(name) {
+        AudioManager.playBgm({name});
+        return AudioManager._bgmBuffer;
+    }
+    function cached(name) { return AudioManager._cache.get('audio/bgm/' + name + '.ogg'); }
+
+    const reserved = AudioManager.reserveSe('cursor');
+    decode(reserved, 20_000, 1);
+    const banshee = play('jb_banshee');
+    decode(banshee, 12_174_722);
+    assert.equal(cached('jb_banshee'), banshee); // A single playing track may exceed the target.
+    assert.equal(banshee.isPlaying(), true);
+
+    const previousRequest = play('jb_omniboi');
+    assert.equal(cached('jb_banshee'), null);
+    const current = play('jb_slimegirls');
+    decode(current, 7_970_440);
+    decode(previousRequest, 8_288_256); // Decoding can finish after the player has skipped the song.
+    assert.equal(cached('jb_omniboi'), null);
+    assert.equal(cached('jb_slimegirls'), current);
+    assert.equal(AudioManager._cache.get('audio/se/cursor.ogg'), reserved);
+    assert.equal(AudioManager._bgmBuffer, current);
+    assert.equal(current.isPlaying(), true);
+    assert.equal(previousRequest.isPlaying(), false);
+    const sampleCount = Object.values(AudioManager._cache._items).reduce((sum, {buffer}) =>
+        sum + buffer._buffer.length * buffer._buffer.numberOfChannels, 0);
+    assert.ok(sampleCount <= AudioCache.maxSize);
 });

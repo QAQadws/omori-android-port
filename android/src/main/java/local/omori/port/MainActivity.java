@@ -1,10 +1,13 @@
 package local.omori.port;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.media.AudioManager;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -26,20 +29,29 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONException;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 
 public final class MainActivity extends Activity {
+    private static final int EXPORT_ENDING_LETTER = 1;
+    private static final String PENDING_LETTER = "pendingEndingLetter";
     private WebView game;
     private GameWebClient client;
+    private GameFiles gameFiles;
     private GameControllerInput controllers;
     private boolean resumed;
+    private String pendingEndingLetter;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        if (state != null) pendingEndingLetter = state.getString(PENDING_LETTER);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         Window window = getWindow();
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -53,7 +65,9 @@ public final class MainActivity extends Activity {
         }
         fullscreen();
         try {
-            GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish));
+            GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish),
+                    name -> runOnUiThread(() -> chooseLetterDestination(name)));
+            gameFiles = files;
             client = new GameWebClient(this, files, () -> {
                 if (controllers != null) controllers.resend();
                 sendWindowState();
@@ -98,6 +112,72 @@ public final class MainActivity extends Activity {
             errorView.setGravity(Gravity.CENTER);
             setGameContent(errorView);
         }
+    }
+
+    private void chooseLetterDestination(String name) {
+        if (pendingEndingLetter != null || isFinishing() || isDestroyed()) return;
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                .addCategory(Intent.CATEGORY_OPENABLE)
+                .setType("text/plain")
+                .putExtra(Intent.EXTRA_TITLE, name);
+        try {
+            pendingEndingLetter = name;
+            startActivityForResult(picker, EXPORT_ENDING_LETTER);
+        } catch (ActivityNotFoundException | SecurityException error) {
+            pendingEndingLetter = null;
+            Log.w("OmoriGame", "Could not open a destination for the ending letter", error);
+            showLetterExportResult(false);
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putString(PENDING_LETTER, pendingEndingLetter);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != EXPORT_ENDING_LETTER) return;
+        String name = pendingEndingLetter;
+        pendingEndingLetter = null;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri destination = data.getData();
+        if (!"content".equals(destination.getScheme())) {
+            showLetterExportResult(false);
+            return;
+        }
+        new Thread(() -> {
+            boolean success = copyEndingLetter(name, destination);
+            runOnUiThread(() -> showLetterExportResult(success));
+        }, "Omori-letter-export").start();
+    }
+
+    private boolean copyEndingLetter(String name, Uri destination) {
+        if (gameFiles == null) return false;
+        try {
+            File letter = gameFiles.endingLetter(name);
+            if (letter == null) return false;
+            try (FileInputStream input = new FileInputStream(letter);
+                    OutputStream output = getContentResolver().openOutputStream(destination, "wt")) {
+                if (output == null) return false;
+                byte[] bytes = new byte[8192];
+                int count;
+                while ((count = input.read(bytes)) != -1) output.write(bytes, 0, count);
+            }
+            return true;
+        } catch (IOException | SecurityException error) {
+            Log.w("OmoriGame", "Could not export the ending letter", error);
+            return false;
+        }
+    }
+
+    private void showLetterExportResult(boolean success) {
+        boolean english = gameFiles != null && "en".equals(gameFiles.gameLanguage());
+        String message = success ? (english ? "Letter exported." : "信件已导出。")
+                : (english ? "Could not export the letter." : "未能导出信件。");
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
     }
 
     private void showRecovery(WebView closed, boolean english) {
@@ -180,7 +260,7 @@ public final class MainActivity extends Activity {
 
     private void sendWindowState() {
         if (game == null) return;
-        game.evaluateJavascript("window.OmoriAndroidMedia && OmoriAndroidMedia.setWindowActive("
+        game.evaluateJavascript("window.OmoriAndroid && OmoriAndroid.setWindowActive("
                 + (resumed && hasWindowFocus()) + ")", null);
     }
 

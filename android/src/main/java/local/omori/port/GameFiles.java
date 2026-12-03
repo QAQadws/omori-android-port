@@ -25,6 +25,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.Consumer;
 
 /** Index of bundled game assets and the game's private, writable save directory. */
 public final class GameFiles {
@@ -34,15 +35,17 @@ public final class GameFiles {
     private volatile String language;
     private final File saveDir;
     private final Runnable finish;
+    private final Consumer<String> exportLetter;
     private final Set<String> files = new HashSet<>();
     private final Map<String, String> foldedFiles = new HashMap<>();
     private final Map<String, Set<String>> children = new HashMap<>();
 
-    GameFiles(Context context, Runnable finish) throws IOException, JSONException {
+    GameFiles(Context context, Runnable finish, Consumer<String> exportLetter) throws IOException, JSONException {
         this.assets = context.getAssets();
         this.preferences = context.getSharedPreferences("omori", Context.MODE_PRIVATE);
         beginPage();
         this.finish = finish;
+        this.exportLetter = exportLetter;
         this.saveDir = new File(context.getFilesDir(), "save").getCanonicalFile();
         if (!saveDir.isDirectory() && !saveDir.mkdirs()) {
             throw new IOException("Cannot create the game save directory");
@@ -137,6 +140,25 @@ public final class GameFiles {
         if (path.equals("save")) return saveDir;
         File file = new File(saveDir, path.substring(5)).getCanonicalFile();
         return file.getPath().startsWith(saveDir.getPath() + File.separator) ? file : null;
+    }
+
+    File endingLetter(String name) throws IOException {
+        if (name == null || !name.startsWith("___for_") || !name.endsWith("___.txt")
+                || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return null;
+        File file = saveFile(normalize("save/" + name));
+        return file != null && file.isFile() && file.getName().equals(name) ? file : null;
+    }
+
+    @JavascriptInterface
+    public boolean exportEndingLetter(String name) {
+        try {
+            if (endingLetter(name) == null) return false;
+            exportLetter.accept(name);
+            return true;
+        } catch (IOException error) {
+            Log.e("OmoriGame", "Could not read the ending letter", error);
+            return false;
+        }
     }
 
     @JavascriptInterface
