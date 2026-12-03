@@ -171,12 +171,33 @@
         return group;
     }
 
+    function installGameTouches() {
+        if (!window.TouchInput) return;
+        const start = TouchInput._onTouchStart;
+        TouchInput._onTouchStart = function (event) {
+            // TouchEvent.touches includes contacts that started on the controller,
+            // even when the new touch is dispatched directly to the game canvas.
+            const onGame = touch => !controls.contains(touch.target);
+            const touches = Array.from(event.touches).filter(onGame);
+            if (touches.length === event.touches.length) return start.call(this, event);
+            return start.call(this, {touches, changedTouches: Array.from(event.changedTouches).filter(onGame),
+                preventDefault: () => event.preventDefault()});
+        };
+        const pointerDown = TouchInput._onPointerDown;
+        TouchInput._onPointerDown = function (event) {
+            // MV's legacy Edge fallback interprets any secondary pointer as Cancel.
+            // Android WebView already delivers touchstart for the same contact.
+            if (event.pointerType !== 'touch') return pointerDown.call(this, event);
+        };
+    }
+
     function install() {
         controls = document.createElement('div');
         controls.id = 'omori-controls';
         try { collapsed = localStorage.getItem('omori.touchControlsHidden') === 'true'; } catch (error) {}
         controls.classList.toggle('is-collapsed', collapsed);
         document.body.appendChild(controls);
+        installGameTouches();
         leftPad = makeGroup(controls, 'direction-pad', [12, 14, 15, 13], 'dpad');
         makeGroup(controls, 'face-pad', [3, 2, 1, 0], 'facepad');
         makeGroup(controls, 'shoulders left-shoulder', [4, 8, 6, 10, 16]);

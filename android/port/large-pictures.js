@@ -7,45 +7,53 @@
     const renderSprite = Sprite.prototype._renderWebGL;
 
     function sheetFor(base, limit) {
-        let sheet = sheets.get(base);
-        if (sheet && sheet.limit === limit) return sheet;
-        if (sheet) sheet.dispose();
+        const border = base.scaleMode === PIXI.SCALE_MODES.LINEAR ? 1 : 0;
+        const key = limit + ':' + border;
+        let sizes = sheets.get(base);
+        if (!sizes) { sizes = new Map(); sheets.set(base, sizes); }
+        if (sizes.has(key)) return sizes.get(key);
         const pages = new Map();
         const invalidate = () => { for (const page of pages.values()) page.dirty = true; };
         const dispose = () => {
+            if (sizes.get(key) !== sheet) return;
             base.off('update', invalidate);
             base.off('dispose', dispose);
-            sheets.delete(base);
+            sizes.delete(key);
+            if (!sizes.size) sheets.delete(base);
             for (const page of pages.values()) page.bitmap.baseTexture.destroy();
+            pages.clear();
         };
         base.on('update', invalidate);
         base.on('dispose', dispose);
-        sheet = {base, limit, pages, dispose};
-        sheets.set(base, sheet);
+        // LINEAR filtering needs one adjacent texel on each internal edge.
+        const sheet = {base, border, pages, dispose, users: 0,
+            spanX: base.width <= limit ? limit : limit - 2 * border,
+            spanY: base.height <= limit ? limit : limit - 2 * border};
+        sizes.set(key, sheet);
         return sheet;
     }
 
     function pageAt(sheet, x, y) {
-        const key = y * Math.ceil(sheet.base.width / sheet.limit) + x;
+        const key = y * Math.ceil(sheet.base.width / sheet.spanX) + x;
         let page = sheet.pages.get(key);
-        const left = x * sheet.limit;
-        const top = y * sheet.limit;
         if (!page) {
-            const width = Math.min(sheet.limit, sheet.base.width - left);
-            const height = Math.min(sheet.limit, sheet.base.height - top);
-            page = {bitmap: new Bitmap(width, height), dirty: true};
+            const left = Math.max(0, x * sheet.spanX - sheet.border);
+            const top = Math.max(0, y * sheet.spanY - sheet.border);
+            const right = Math.min(sheet.base.width, (x + 1) * sheet.spanX + sheet.border);
+            const bottom = Math.min(sheet.base.height, (y + 1) * sheet.spanY + sheet.border);
+            page = {bitmap: new Bitmap(right - left, bottom - top), left, top, dirty: true};
             sheet.pages.set(key, page);
         }
         if (page.dirty) {
             const bitmap = page.bitmap;
             bitmap.context.clearRect(0, 0, bitmap.width, bitmap.height);
-            bitmap.context.drawImage(sheet.base.source, left, top, bitmap.width, bitmap.height,
+            bitmap.context.drawImage(sheet.base.source, page.left, page.top, bitmap.width, bitmap.height,
                 0, 0, bitmap.width, bitmap.height);
             bitmap.baseTexture.scaleMode = sheet.base.scaleMode;
             bitmap._setDirty();
             page.dirty = false;
         }
-        return page.bitmap;
+        return page;
     }
 
     // Each source sprite owns its draw objects: Pixi may keep them until a
@@ -54,21 +62,32 @@
         const endX = x + width;
         const endY = y + height;
         for (let sy = y; sy < endY;) {
-            const row = Math.floor(sy / sheet.limit);
-            const h = Math.min(endY, (row + 1) * sheet.limit) - sy;
+            const row = Math.floor(sy / sheet.spanY);
+            const h = Math.min(endY, (row + 1) * sheet.spanY) - sy;
             for (let sx = x; sx < endX;) {
-                const col = Math.floor(sx / sheet.limit);
-                const w = Math.min(endX, (col + 1) * sheet.limit) - sx;
+                const col = Math.floor(sx / sheet.spanX);
+                const w = Math.min(endX, (col + 1) * sheet.spanX) - sx;
                 const i = pool.used++;
                 const sprite = pool.sprites[i] || (pool.sprites[i] = new Sprite());
                 sprite.parent = parent;
-                sprite.bitmap = pageAt(sheet, col, row);
-                sprite.setFrame(sx - col * sheet.limit, sy - row * sheet.limit, w, h);
+                const page = pageAt(sheet, col, row);
+                sprite.bitmap = page.bitmap;
+                sprite.setFrame(sx - page.left, sy - page.top, w, h);
                 sprite.position.set(left + (sx - x) * scaleX, top + (sy - y) * scaleY);
                 sprite.scale.set(scaleX, scaleY);
                 sprite.tint = parent.tint;
                 sprite.blendMode = parent.blendMode;
                 sprite._isPicture = parent._isPicture || parent instanceof TilingSprite;
+                if (sheet.border && sprite._isPicture) {
+                    // pixi-picture clamps to the source frame to prevent atlas
+                    // bleed. Keep that outer clamp and allow the internal border.
+                    const frame = parent.texture.frame;
+                    const sample = sprite._omoriSampleFrame || (sprite._omoriSampleFrame = {});
+                    sample.x = Math.max(0, frame.x - page.left);
+                    sample.y = Math.max(0, frame.y - page.top);
+                    sample.width = Math.min(page.bitmap.width, frame.x + frame.width - page.left) - sample.x;
+                    sample.height = Math.min(page.bitmap.height, frame.y + frame.height - page.top) - sample.y;
+                }
                 sprite.updateTransform();
                 renderSprite.call(sprite, renderer);
                 sx += w;
@@ -112,6 +131,9 @@
             sprite.parent = null;
             sprite.destroy({texture: true}); // Other actors may still use the same baseTexture.
         }
+        // MV can reserve the original bitmap across scenes. The extra canvas
+        // and GPU pages are only needed while at least one sprite uses them.
+        if (--pool.sheet.users === 0) pool.sheet.dispose();
     }
 
     function install(type, repeating) {
@@ -136,10 +158,15 @@
                 this.bitmap.touch();
                 this.bitmap.checkDirty();
             }
-            let pool = pieces.get(this);
-            if (!pool) { pool = {sprites: []}; pieces.set(this, pool); }
-            pool.used = 0;
             const sheet = sheetFor(base, limit);
+            let pool = pieces.get(this);
+            if (!pool || pool.sheet !== sheet) {
+                if (pool) release(this);
+                pool = {sheet, sprites: []};
+                pieces.set(this, pool);
+                sheet.users++;
+            }
+            pool.used = 0;
             if (repeating) return drawTiled(this, pool, sheet, renderer);
             const left = (texture.trim ? texture.trim.x : 0) - this.anchor.x * texture.orig.width;
             const top = (texture.trim ? texture.trim.y : 0) - this.anchor.y * texture.orig.height;

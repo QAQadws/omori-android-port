@@ -15,17 +15,34 @@
     let activePads = [virtual];
     let focused = true;
     const contacts = new Map();
-    const latched = new Set();
-    const retryTouches = new Set();
+    let heldTouches = 0;
+    let pendingTouches = 0;
+    let suppressedTouches = 0;
+    const opposite = {left: 'right', right: 'left', up: 'down', down: 'up'};
     // Right stick click first. Keep the D-pad for navigation and Guide for Android.
     const shortcutCandidates = [11, 10, 9, 7, 6, 8, 4, 5, 3, 2, 1, 0];
     const unusedActions = new Set(['SIX6', 'SEVEN7', 'NINE9', 'TEN10', 'ELEVEN11', 'SIXTEEN16']);
     const releasedButton = {pressed: false};
     const pressedButton = {pressed: true};
-    let held = new Set();
     let installed = false;
 
     function action(index) { return Input.gamepadMapper && Input.gamepadMapper[index]; }
+
+    function keepDirectionChanges(pending, down) {
+        const released = pending & ~down;
+        if (!released || !down || !window.Input) return pending;
+        // Keep short taps, but a released Left followed by Right is a reversal,
+        // not two buttons held together. Compare mapped actions after rebinding.
+        const superseded = new Set();
+        virtual.buttons.forEach((button, i) => {
+            const direction = opposite[action(i)];
+            if ((down & (1 << i)) && direction) superseded.add(direction);
+        });
+        virtual.buttons.forEach((button, i) => {
+            if ((released & (1 << i)) && superseded.has(action(i))) pending &= ~(1 << i);
+        });
+        return pending;
+    }
 
     function retryLoad(index) {
         // MV stops its input polling when a resource load fails.
@@ -67,7 +84,7 @@
                 if ((pressed & (1 << i)) && retryLoad(i)) pad.retryMask |= 1 << i;
             }
         }
-        pad.pendingPresses |= pressed & ~pad.retryMask;
+        pad.pendingPresses = keepDirectionChanges(pad.pendingPresses | (pressed & ~pad.retryMask), mask & ~pad.retryMask);
         pad.mask = mask;
         // Keep the sampled axes neutral when a remapped stick direction consumed Retry.
         pad.axes[0] = pad.retryMask & ((1 << 14) | (1 << 15)) ? 0 : leftX;
@@ -122,27 +139,40 @@
     }
 
     function tap(index) {
+        if (!virtual.buttons[index]) return false;
         if (retryLoad(index)) return false;
-        latched.add(index);
+        pendingTouches |= 1 << index;
         return true;
     }
 
     function setButtons(pointer, indices) {
-        if (indices.length) contacts.set(pointer, indices);
+        let mask = 0;
+        for (const index of indices) if (virtual.buttons[index]) mask |= 1 << index;
+        if (mask) contacts.set(pointer, mask);
         else contacts.delete(pointer);
-        const next = new Set();
-        for (const buttons of contacts.values()) for (const index of buttons) next.add(index);
-        for (const index of retryTouches) if (!next.has(index)) retryTouches.delete(index);
-        for (const index of next) if (!held.has(index) && !tap(index)) retryTouches.add(index);
-        held = next;
+        let next = 0;
+        for (const buttons of contacts.values()) next |= buttons;
+        const pressed = next & ~heldTouches;
+        suppressedTouches &= next;
+        virtual.buttons.forEach((button, i) => {
+            if ((pressed & (1 << i)) && !tap(i)) suppressedTouches |= 1 << i;
+        });
+        pendingTouches = keepDirectionChanges(pendingTouches, next & ~suppressedTouches);
+        heldTouches = next;
+    }
+
+    function resetTouchInput() {
+        // MV clears input during menu transitions. Retain physical contact
+        // ownership so a tiny movement of the same finger cannot press again.
+        pendingTouches = 0;
+        suppressedTouches = heldTouches;
+        for (const button of virtual.buttons) button.pressed = false;
     }
 
     function clear() {
         contacts.clear();
-        held.clear();
-        latched.clear();
-        retryTouches.clear();
-        for (const button of virtual.buttons) button.pressed = false;
+        heldTouches = 0;
+        resetTouchInput();
     }
 
     function refreshControls() {
@@ -165,7 +195,7 @@
         const clearInput = Input.clear;
         Input.clear = function () {
             clearInput.call(this);
-            clear();
+            resetTouchInput();
             mapped.clear();
             padActions.clear();
             refreshControls();
@@ -221,11 +251,13 @@
                     this._updateGamepadState({index: pad.index, axes: pad.axes, buttons});
                 }
                 if (toggle) OmoriControls.toggleVisibility();
+                virtual.framePresses = pendingTouches;
+                const touchMask = (heldTouches | pendingTouches) & ~suppressedTouches;
                 virtual.buttons.forEach((b, i) => {
-                    if (b.pressed && latched.has(i)) this._previousState[action(i)] = false;
-                    b.pressed = i !== shortcut && !retryTouches.has(i) && (held.has(i) || latched.has(i));
+                    if (b.pressed && (pendingTouches & (1 << i))) this._previousState[action(i)] = false;
+                    b.pressed = i !== shortcut && !!(touchMask & (1 << i));
                 });
-                latched.clear();
+                pendingTouches = 0;
                 this._updateGamepadState(virtual);
             } finally {
                 this._currentState = state;
@@ -350,10 +382,13 @@
             // A held confirm or direction at entry must be released before it
             // can be rebound. Other buttons can be selected immediately.
             const raw = Input._gamepadStates;
+            openingButtons.forEach((state, slot) => { if (!activePads[slot]) delete openingButtons[slot]; });
             const candidates = raw.map((state, slot) => state.map((down, i) => {
                 if (!openingButtons[slot] || !openingButtons[slot][i]) return down;
-                openingButtons[slot][i] = down;
-                return false;
+                // A release and a new press can both arrive before the next poll.
+                const fresh = activePads[slot].framePresses & (1 << i);
+                openingButtons[slot][i] = down && !fresh;
+                return down && !!fresh;
             }));
             Input._gamepadStates = candidates;
             try {

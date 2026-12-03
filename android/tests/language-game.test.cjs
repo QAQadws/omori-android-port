@@ -95,14 +95,21 @@ test('cross-language loads and previews preserve the player name, even when it m
             {actorData: {name: '奥布里', faceName: '01_FA_OMORI_BATTLE'}, chapter: '序章', location: '外面'},
             {actorData: {name: '奥布里', faceName: '02_AUBREY_BATTLE'}, chapter: 'prologue', location: '外面'}]
     };
-    const context = vm.createContext({DataManager: data, $gameSystem: {initMessageFontSettings() {}},
-        $gameActors: {_data: party, actor(id) { return party[id]; }}, _old_loadGameWithoutRescue: () => true,
+    let canLoad = false, fontResets = 0;
+    const context = vm.createContext({DataManager: data, $gameSystem: {initMessageFontSettings() { fontResets++; }},
+        $gameActors: {_data: party, actor(id) { assert.ok(party[id], 'must not create an uninitialized actor'); return party[id]; }},
+        _old_loadGameWithoutRescue: () => canLoad,
         Game_Actor: function () {}, LanguageManager: {_language: 'en', getMessageData: key =>
             key === 'XX_BLUE.Chapter_Names' ? {prologue: 'PROLOGUE'} : {}}, window: {}});
     vm.runInContext(plugin.slice(start, end), context);
     vm.runInContext(fs.readFileSync(path.join(project, 'android/port/language-game.js'), 'utf8'), context);
     context.window.OmoriLanguageGame.start();
+    assert.equal(data.loadGameWithoutRescue(1), false);
+    assert.equal(party[2].name(), '奥布里');
+    assert.equal(fontResets, 0);
+    canLoad = true;
     assert.equal(data.loadGameWithoutRescue(1), true);
+    assert.equal(fontResets, 1);
     assert.equal(party[8].name(), '奥布里');
     assert.equal(party[2].name(), 'AUBREY');
     assert.equal(data.loadSavefileInfo(1).actorData.name, '奥布里');

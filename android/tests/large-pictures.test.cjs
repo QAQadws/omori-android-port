@@ -7,13 +7,13 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 function fixture(limit, width, height) {
-    const copies = [], draws = [], destroyed = [];
+    const copies = [], draws = [], destroyed = [], disposedPages = [], sampleFrames = [];
     class Bitmap {
         constructor(width, height) {
             this.width = width;
             this.height = height;
             this.context = {clearRect() {}, drawImage: (...args) => copies.push(args)};
-            this.baseTexture = {destroy() {}};
+            this.baseTexture = {destroy: () => disposedPages.push(this)};
         }
         _setDirty() {}
     }
@@ -24,13 +24,16 @@ function fixture(limit, width, height) {
         }
         setFrame(x, y, width, height) { this.frame = [x, y, width, height]; }
         updateTransform() { assert.ok(this.parent); }
-        _renderWebGL() { draws.push(this.parent ? [this.x, this.y, ...this.frame] : 'original'); }
+        _renderWebGL() {
+            draws.push(this.parent ? [this.x, this.y, ...this.frame] : 'original');
+            if (this._omoriSampleFrame) sampleFrames.push({...this._omoriSampleFrame});
+        }
         destroy() { destroyed.push(this); }
     }
     // Like the engine, TilingSprite does not inherit from the MV Sprite class.
     class TilingSprite { _renderWebGL() {} destroy() {} }
     const script = fs.readFileSync(path.join(__dirname, '../port/large-pictures.js'), 'utf8');
-    vm.runInNewContext(script, {Sprite, TilingSprite, Bitmap});
+    vm.runInNewContext(script, {Sprite, TilingSprite, Bitmap, PIXI: {SCALE_MODES: {LINEAR: 1}}});
     const renderer = {gl: {MAX_TEXTURE_SIZE: 3379, getParameter: key => key === 3379 ? limit : 0}};
     const base = Object.assign(new EventEmitter(), {width, height, source: {}});
     function make(Type = Sprite) {
@@ -39,7 +42,7 @@ function fixture(limit, width, height) {
         sprite.anchor = {x: 0, y: 0};
         return sprite;
     }
-    return {copies, draws, destroyed, make, TilingSprite, base, renderer};
+    return {copies, draws, destroyed, disposedPages, sampleFrames, make, TilingSprite, base, renderer};
 }
 
 test('Red Space preserves the centered picture and all 4425 rows on a 4096 GPU', () => {
@@ -88,4 +91,39 @@ test('the rafting parallax scrolls over a page boundary and wraps at the map edg
     map._renderWebGL(renderer);
     assert.deepEqual(draws, [[0, 0, 1102, 15, 50, 480], [50, 0, 0, 15, 590, 480]]);
     assert.equal(copies.length, 2);
+});
+
+test('leaving a battle releases shared GPU pages even when the source bitmap remains cached', () => {
+    const {base, make, renderer, copies, disposedPages} = fixture(2048, 3000, 3000);
+    const first = make(), second = make();
+    first._renderWebGL(renderer);
+    second._renderWebGL(renderer);
+    assert.equal(copies.length, 4);
+    first.destroy();
+    assert.equal(disposedPages.length, 0);
+    second.destroy();
+    assert.equal(disposedPages.length, 4);
+    assert.equal(base.listenerCount('update'), 0);
+    assert.equal(base.listenerCount('dispose'), 0);
+    const next = make();
+    next.texture.frame = {x: 0, y: 0, width: 192, height: 192};
+    next._renderWebGL(renderer);
+    assert.equal(copies.length, 5);
+    base.emit('dispose');
+    next.destroy();
+    assert.equal(disposedPages.length, 5);
+});
+
+test('filtered picture frames retain neighboring texels at a split and clamp to their atlas cell', () => {
+    const {base, make, renderer, copies, draws, sampleFrames} = fixture(2048, 6000, 32);
+    base.scaleMode = 1;
+    const sprite = make();
+    sprite._isPicture = true;
+    sprite.texture.frame = {x: 2030, y: 3, width: 48, height: 20};
+    sprite._renderWebGL(renderer);
+    assert.deepEqual(copies.map(x => x.slice(1, 5)), [[0, 0, 2047, 32], [2045, 0, 2048, 32]]);
+    assert.deepEqual(draws, [[0, 0, 2030, 3, 16, 20], [16, 0, 1, 3, 32, 20]]);
+    assert.deepEqual(sampleFrames, [
+        {x: 2030, y: 3, width: 17, height: 20}, {x: 0, y: 3, width: 33, height: 20}
+    ]);
 });

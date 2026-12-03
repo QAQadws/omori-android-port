@@ -42,6 +42,37 @@
         manager.save = optionalWrite(manager.save);
     }
 
+    function saveHangmanCheckpoint(scene) {
+        // startCrash is polled every frame. After a write failure require an
+        // explicit retry, keeping the live party and the original map intact.
+        if (scene._checkpointHelp) {
+            if (Input.isTriggered('cancel')) {
+                SceneManager.pop();
+                return false;
+            }
+            if (!Input.isTriggered('ok')) return false;
+        }
+        const previous = $gameSwitches.value(45);
+        $gameSwitches.setValue(45, true);
+        if (DataManager.saveGame(44)) {
+            if (scene._checkpointHelp) scene._checkpointHelp.hide();
+            return true;
+        }
+        $gameSwitches.setValue(45, previous);
+        SoundManager.playBuzzer();
+        if (!scene._checkpointHelp) {
+            // The letter list consumes A/B in its child update, before the scene checks its prompt.
+            scene._blackLetterListWindow.deactivate();
+            const help = new Window_Help(2);
+            help.setText(OmoriLocale.current() === 'en'
+                ? 'Could not save. Check available storage.\nConfirm to retry. Cancel to return.'
+                : '未能保存。请检查剩余存储空间。\n按确认重试，或按取消返回。');
+            scene._checkpointHelp = help;
+            scene.addChild(help);
+        }
+        return false;
+    }
+
     function recoverPreview(id, modified) {
         // Deserialize a separate copy. A load-menu refresh must not replace the playing party or map.
         const save = JsonEx.parse(StorageManager.load(id));
@@ -72,6 +103,8 @@
             this.applyData(record(config) ? config : {});
         };
         ConfigManager.save = optionalWrite(ConfigManager.save);
+        // The slot and index are committed before MV removes its temporary backup.
+        StorageManager.cleanBackup = optionalWrite(StorageManager.cleanBackup);
         const readTitle = DataManager.readFromFile;
         DataManager.readFromFile = function (filename) {
             try {
@@ -83,6 +116,24 @@
         };
         DataManager.forceWriteToFile = optionalWrite(DataManager.forceWriteToFile);
         Gamefall.OmoriFixes.Print_Something_Txt = optionalWrite(Gamefall.OmoriFixes.Print_Something_Txt);
+        // Slot 44 is an internal, single-use Hangman checkpoint with no menu
+        // preview. Its payload can still resume if the global index was lost.
+        const isGameFile = DataManager.isThisGameFile;
+        DataManager.isThisGameFile = function (id) {
+            return id === 44 ? StorageManager.exists(id) : isGameFile.call(this, id);
+        };
+        const startMap = Scene_Map.prototype.start;
+        Scene_Map.prototype.start = function () {
+            startMap.call(this);
+            if ($gameTemp._consumeHangmanSave) {
+                delete $gameTemp._consumeHangmanSave;
+                try {
+                    StorageManager.remove(44);
+                } catch (error) {
+                    console.warn('Could not remove the consumed Hangman checkpoint', error);
+                }
+            }
+        };
 
         // OMORI creates replacement game objects before decoding the selected slot.
         // On a failed load, returning to the map must resume the original session.
@@ -104,17 +155,22 @@
         };
 
         const recovered = new Map();
-        DataManager.loadGlobalInfo = function () {
+        DataManager.loadGlobalInfo = function (slotBeingWritten) {
             const info = readJson(0);
             const slots = Array.isArray(info) ? info : [];
             for (let id = 1; id <= this.maxSavefiles(); id++) {
+                if (id === slotBeingWritten) continue;
                 if (!StorageManager.exists(id)) {
                     delete slots[id];
                     recovered.delete(id);
                     continue;
                 }
-                if (slots[id] && record(slots[id].actorData) && typeof slots[id].actorData.faceName === 'string') continue;
                 const modified = Number(OmoriHost.saveModified(StorageManager.localFilePath(id)));
+                const preview = slots[id];
+                // A process can die after the atomic slot replacement but before the index
+                // write. The preview timestamp is generated after the slot was written.
+                if (preview && record(preview.actorData) && typeof preview.actorData.faceName === 'string' &&
+                    !(modified > preview.timestamp)) continue;
                 let entry = recovered.get(id);
                 if (!entry || entry.modified !== modified) {
                     entry = {modified, preview: null};
@@ -133,5 +189,5 @@
         };
     }
 
-    window.OmoriPersistence = {install, installCutscenes};
+    window.OmoriPersistence = {install, installCutscenes, saveHangmanCheckpoint};
 })();

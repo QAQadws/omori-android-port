@@ -19,7 +19,7 @@ const browserPath = [
 const fixture = pathToFileURL(path.join(__dirname, 'touch-layout.html')).href;
 
 // A fresh Chromium profile gives this test genuine pointer capture, range inputs and localStorage.
-async function openFixture(t) {
+async function openFixture(t, preload) {
     const tmp = fs.realpathSync(os.tmpdir());
     const profile = fs.mkdtempSync(path.join(tmp, 'omori-touch-layout-'));
     const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--disable-extensions',
@@ -110,7 +110,12 @@ async function openFixture(t) {
         throw Error('Touch layout fixture failed to reload');
     }
     await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 2});
-    return {evaluate, point, tap, resize, drag, sliderEnd, reload};
+    if (preload) {
+        await send('Page.enable');
+        await send('Page.addScriptToEvaluateOnNewDocument', {source: preload});
+        await reload();
+    }
+    return {evaluate, point, tap, resize, drag, sliderEnd, reload, send};
 }
 
 const browserTestOptions = {
@@ -128,6 +133,30 @@ const readStorage = 'JSON.parse(localStorage.getItem("omori.touchLayout.v1"))';
 function near(actual, expected, label) {
     assert.ok(Math.abs(actual - expected) < 1.1, label + ': expected ' + expected + ', got ' + actual);
 }
+
+test('a finger on a gamepad control does not turn a separate game tap into a two-finger cancel', browserTestOptions, async t => {
+    const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
+    const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));
+    const {evaluate, point, resize, send} = await openFixture(t, stockTouch + `
+        window.Graphics = {pageToCanvasX:x=>x,pageToCanvasY:y=>y,isInsideCanvas:()=>true};
+        window.Utils = {isSupportPassiveEvent:()=>true};
+        window.addEventListener('load',()=>TouchInput.initialize());`);
+    await resize(800, 400);
+    const up = await point(faceButton(12));
+    const control = {id:1, x:up.x, y:up.y}, game = {id:2, x:405, y:190};
+    const touch = (type, touchPoints) => send('Input.dispatchTouchEvent', {type, touchPoints});
+    const events = () => evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isCancelled()]');
+    await touch('touchStart', [control]);
+    assert.deepEqual(await events(), [false, false]);
+    await touch('touchStart', [control, game]);
+    assert.deepEqual(await events(), [true, false]);
+    await touch('touchEnd', []);
+    await touch('touchStart', [game]);
+    assert.deepEqual(await events(), [true, false]);
+    await touch('touchStart', [game, {id:3, x:440, y:200}]);
+    assert.deepEqual(await events(), [false, true]);
+    await touch('touchEnd', []);
+});
 
 test('default header keeps the shoulders mirrored and gives the utilities their own touch targets', browserTestOptions, async t => {
     const {evaluate, point, tap, resize} = await openFixture(t);

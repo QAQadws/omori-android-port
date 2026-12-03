@@ -14,11 +14,13 @@ function fixture() {
     const files = new Map(), times = new Map();
     let full = false;
     const ctx = vm.createContext({
-        console: {warn() {}}, $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
+        console: {warn() {}}, Scene_Map: class { start() {} }, $gameTemp: {},
+        $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
         StorageManager: {
             load: id => lz.decompressFromBase64(files.get(id) || ''),
             exists: id => files.has(id), localFilePath: id => 'save/' + id,
-            localFileDirectoryPath: () => 'save'
+            localFileDirectoryPath: () => 'save',
+            cleanBackup() { if (full) throw Error('EIO'); }
         },
         require: name => name === 'path' ? path.posix : {
             existsSync: key => key === 'save' || files.has(key), readFileSync: key => files.get(key),
@@ -74,6 +76,7 @@ test('corrupt preferences and a failed optional write do not interrupt startup o
     assert.equal(ctx.Permanent_Manager.isCutsceneSkippable('sweetheart'), true);
     assert.equal(files.get(file), '{"pluto":true}');
     assert.equal(ctx.ConfigManager.save(), false);
+    assert.equal(ctx.StorageManager.cleanBackup(1), false);
     assert.equal(ctx.Gamefall.OmoriFixes.Print_Something_Txt(), false);
     assert.equal(ctx.DataManager.forceWriteToFile(448), false);
     assert.equal(ctx.DataManager.readFromFile('TITLEDATA'), 0);
@@ -168,6 +171,80 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     }
     set(0, JSON.stringify([null,null,valid]));
     assert.deepEqual(JSON.parse(JSON.stringify(ctx.DataManager.loadGlobalInfo()[2])), valid);
+    times.set(2, 5000); // Updated slot survived, but the process died before the index was replaced.
+    assert.equal(ctx.DataManager.loadGlobalInfo(2)[2].actorData.name, 'SUNNY');
+    assert.equal(ctx.DataManager.loadGlobalInfo()[2].actorData.name, 'OMORI');
+    assert.equal(ctx.DataManager.loadGlobalInfo()[2].timestamp, 5000);
     assert.equal(ctx.$gameParty, live);
     assert.equal(files.get(1), bytes);
+});
+
+test('Hangman waits for a durable checkpoint before exiting and accepts controller retry or cancel', () => {
+    const {ctx, read} = fixture();
+    const name = 'js/plugins/Omori BlackLetterMenu.js';
+    const plugin = transform(name, source(name));
+    const begin = plugin.indexOf('Scene_OmoBlackLetterMenu.prototype.startCrash = function()');
+    const end = plugin.indexOf('\n};', begin) + 3;
+    let input, possible = false, attempts = 0, notices = 0, pops = 0, completed = false;
+    Object.assign(ctx, {
+        Scene_OmoBlackLetterMenu: class {}, OmoriLocale: {current: () => 'en'},
+        Window_Help: class {setText(t) { this.text = t; } hide() { this.hidden = true; }},
+        Input: {isTriggered: action => action === input}, SceneManager: {pop: () => pops++},
+        SoundManager: {playBuzzer: () => notices++}, AudioManager: {playBgs() {}},
+        $gameSwitches: {value: () => completed, setValue(id, state) { assert.equal(id, 45); completed = state; }}
+    });
+    ctx.DataManager.saveGame = id => {
+        attempts++;
+        assert.equal(id, 44);
+        assert.equal(completed, true);
+        return possible;
+    };
+    read(plugin.slice(begin, end));
+    const scene = new ctx.Scene_OmoBlackLetterMenu();
+    let queued = 0;
+    const list = {active: true, deactivate() { this.active = false; }};
+    Object.assign(scene, {_crashing: false, _noiseFilter: {}, _blackLetterListWindow: list,
+        addChild() {}, queueGlitch() {}, queue() { queued++; }});
+    scene.startCrash();
+    scene.startCrash();
+    assert.equal(attempts, 1);
+    assert.equal(notices, 1);
+    assert.equal(completed, false);
+    assert.equal(queued, 0);
+    assert.equal(list.active, false);
+    assert.match(scene._checkpointHelp.text, /retry/);
+    input = 'cancel';
+    scene.startCrash();
+    assert.equal(pops, 1);
+    assert.equal(attempts, 1);
+    possible = true;
+    input = 'ok';
+    scene.startCrash();
+    assert.equal(queued > 0, true);
+    assert.equal(completed, true);
+    assert.equal(scene._crashing, true);
+    assert.equal(scene._checkpointHelp.hidden, true);
+});
+
+test('the hidden checkpoint survives a missing global index and is consumed only after starting the map', () => {
+    const {ctx, files, read} = fixture();
+    files.set(44, 'existing slot');
+    assert.equal(ctx.DataManager.isThisGameFile(44), true);
+    const name = 'js/plugins/YIN_OmoriFixes.js';
+    const plugin = transform(name, source(name));
+    const start = plugin.indexOf('var yin_titlecrashload_initialize = Scene_Boot.prototype.start;');
+    const end = plugin.indexOf('// Cursor on continue', start);
+    let target;
+    Object.assign(ctx, {Scene_Boot: class {start() {} fadeOutAll() {}}, SceneManager: {goto: scene => { target = scene; }},
+        $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3}, Graphics: {}});
+    ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
+    ctx.StorageManager.remove = id => files.delete(id);
+    read(plugin.slice(start, end));
+    new ctx.Scene_Boot().start();
+    assert.equal(target, ctx.Scene_Map);
+    assert.equal(files.has(44), true);
+    assert.equal(ctx.Graphics.frameCount, 123);
+    new target().start();
+    assert.equal(files.has(44), false);
+    assert.equal(ctx.DataManager.isThisGameFile(44), false);
 });

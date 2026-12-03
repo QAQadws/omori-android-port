@@ -325,6 +325,37 @@ test('native stick flicks and fast consecutive hardware or screen taps reach the
     assert.equal(Input.isTriggered('shift'), true);
 });
 
+test('a fast reversal lands on the last direction while genuine opposing holds and remapped actions survive', () => {
+    for (const native of [true, false]) {
+        const {Input, OmoriGamepad: pad} = game();
+        const send = indices => {
+            if (native) pad.updateNativePad(1, 'Pad', indices.reduce((mask, i) => mask | (1 << i), 0), 0, 0);
+            else pad.setButtons(12, indices);
+        };
+        send([14]);
+        send([15]);
+        send([]);
+        Input.update();
+        assert.equal(Input.dir4, 6, 'left-to-right flick before one frame');
+        Input.update();
+        assert.equal(Input.dir4, 0);
+        send([12, 13]);
+        Input.update();
+        assert.equal(Input.dir4, 0, 'both directions really held');
+        send([12]);
+        Input.update();
+        assert.equal(Input.dir4, 8);
+        send([]);
+        Input.update();
+        Input.gamepadMapper[14] = 'ok';
+        send([14]);
+        send([15]);
+        Input.update();
+        assert.equal(Input.isPressed('ok'), true, 'custom action on the former left key');
+        assert.equal(Input.dir4, 6);
+    }
+});
+
 test('the remapped physical or touch confirm retries a stopped resource load without confirming the next scene', () => {
     for (const native of [true, false]) {
         const {Input, ResourceHandler, OmoriGamepad: pad} = game();
@@ -373,6 +404,55 @@ test('holding the button that opened remapping cannot bind it, and Android Back 
     assert.equal(menu._waitingForInput, true);
     events['omori-back']();
     assert.equal(menu._waitingForInput, false);
+});
+
+test('a new press on the opening button can rebind it after a fast release or a controller reconnect', () => {
+    for (const reconnect of [false, true]) {
+        const {Input, Window_OmoMenuOptionsControls, OmoriGamepad: pad} = game();
+        const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+            index: () => 1, _optionsList: [null, {key: 2}], _keyPromptWindow: {open() {}, close() {}},
+            makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+        });
+        pad.updateNativePad(1, 'Gamepad', 1, 0, 0);
+        Input.update();
+        menu.onCommandOk();
+        Input.update();
+        menu.updateInputReplacement();
+        assert.equal(menu._waitingForInput, true);
+        if (reconnect) {
+            pad.removeNativePad(1);
+            Input.update();
+            menu.updateInputReplacement();
+        } else {
+            pad.updateNativePad(1, 'Gamepad', 0, 0, 0);
+        }
+        pad.updateNativePad(reconnect ? 2 : 1, 'Gamepad', 1, 0, 0);
+        Input.update();
+        menu.updateInputReplacement();
+        assert.equal(menu._waitingForInput, false, reconnect ? 'reconnected' : 'fast release');
+        assert.equal(pad.action(0), 'shift');
+    }
+});
+
+test('slight movement of the same finger that opened remapping is not a new touch press', () => {
+    const {Input, Window_OmoMenuOptionsControls, OmoriGamepad: pad} = game();
+    const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+        index: () => 1, _optionsList: [null, {key: 2}], _keyPromptWindow: {open() {}, close() {}},
+        makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+    });
+    pad.setButtons(42, [0]);
+    Input.update();
+    menu.onCommandOk(); // Stock clears Input here even while the finger is still down.
+    pad.setButtons(42, [0]);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, true);
+    pad.setButtons(42, []);
+    pad.setButtons(43, [0]);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, false);
+    assert.equal(pad.action(0), 'shift');
 });
 
 test('overlapping fingers and held directions retain stock diagonals and repeat', () => {

@@ -203,15 +203,8 @@
         };
     }
 
-    // Two desktop window events drive OMORI's existing audio fade on suspend/restore.
     const gameWindow = {
-        on(event, listener) {
-            if (event === 'minimize' || event === 'restore') {
-                document.addEventListener('visibilitychange', () => {
-                    if (document.hidden === (event === 'minimize')) listener();
-                });
-            }
-        },
+        on() {}, // Android's window and WebView lifecycle drive pausing.
         isDevToolsOpen() { return false; },
         showDevTools() {}
     };
@@ -261,7 +254,7 @@
         AudioManager.audioFileExt = () => '.ogg';
         Game_Interpreter.prototype.videoFileExt = () => '.webm';
         SceneManager.terminate = () => host.finishGame();
-        SceneManager.isFocus = () => !document.hidden;
+        OmoriAndroidMedia.install();
         SceneManager.initSteamworks = function () { this._steamInitialized = false; };
         // Android sizes the Activity; Graphics already listens for WebView resize.
         Scene_Boot.prototype.initNWScreen = function () {};
@@ -273,7 +266,9 @@
 
         const updateMain = SceneManager.updateMain;
         SceneManager.updateMain = function () {
-            if (!window.OmoriControls || !OmoriControls.isEditing()) return updateMain.call(this);
+            const editing = Boolean(window.OmoriControls && OmoriControls.isEditing());
+            OmoriAndroidMedia.setEditing(editing);
+            if (!editing) return updateMain.call(this);
             // Keep button releases current and discard time spent arranging controls.
             this._currentTime = this._getTimeInMsWithoutMobileSafari();
             this.updateInputData();

@@ -31,7 +31,8 @@ function game(options = {}) {
     const ctx = vm.createContext({
         OmoriHost: host, document: {}, sessionStorage: {getItem: noop},
         addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
-        OmoriGamepad: {install: noop}, OmoriLanguageGame: {install: noop, start: noop},
+        OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop},
+        OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {catchException: error => errors.push(error)}, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},

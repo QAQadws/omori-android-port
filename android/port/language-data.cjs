@@ -128,6 +128,10 @@ function adaptGameLanguage(relativePath, source) {
             ['return !!$._enable_2byte_linebreak', 'return LanguageManager._language === "sc" || /[\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]/u.test(text || "")'],
             ['if(!this.isEasternLocale()) {return _old_window_base_checkWordWrap', 'if(!this.isEasternLocale(' + char + ')) {return _old_window_base_checkWordWrap'],
             ['if (!this._letterEffectsActive) textState.index -= 1;', 'if (!this._letterEffectsActive && this.isEasternLocale(' + char + ')) textState.index -= 1;'],
+            ['let result = _old_loadGameWithoutRescue.call(this, savefileId);',
+                'let result = _old_loadGameWithoutRescue.call(this, savefileId);\n\t\tif (!result) return result;'],
+            // Game_Actors.actor creates missing objects. Translate only the actors actually in this save.
+            ['let actor = $gameActors.actor(actorID);', 'let actor = $gameActors._data[actorID];'],
             [convertActor, 'if (actorID === 8) continue; // The player chose this name.\n\t\t\t' + convertActor]
         ]
     };

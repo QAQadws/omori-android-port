@@ -3,21 +3,27 @@ package local.omori.port;
 import android.app.Activity;
 import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -29,17 +35,28 @@ public final class MainActivity extends Activity {
     private WebView game;
     private GameWebClient client;
     private GameControllerInput controllers;
+    private boolean resumed;
 
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        Window window = getWindow();
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (Build.VERSION.SDK_INT >= 30) {
+            window.setDecorFitsSystemWindows(false);
+        }
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams attributes = window.getAttributes();
+            attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            window.setAttributes(attributes);
+        }
         fullscreen();
         try {
             GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish));
             client = new GameWebClient(this, files, () -> {
                 if (controllers != null) controllers.resend();
+                sendWindowState();
             }, view -> showRecovery(view, "en".equals(files.gameLanguage())));
             boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             WebView.setWebContentsDebuggingEnabled(debug);
@@ -70,7 +87,7 @@ public final class MainActivity extends Activity {
                 }
             });
             game.addJavascriptInterface(files, "OmoriHost");
-            setContentView(game);
+            setGameContent(game);
             game.requestFocus();
             game.loadUrl(GameWebClient.ENTRY);
         } catch (IOException | JSONException error) {
@@ -79,7 +96,7 @@ public final class MainActivity extends Activity {
             errorView.setText("无法读取游戏资源，请重新安装完整的 OMORI APK。");
             errorView.setTextColor(Color.WHITE);
             errorView.setGravity(Gravity.CENTER);
-            setContentView(errorView);
+            setGameContent(errorView);
         }
     }
 
@@ -106,17 +123,51 @@ public final class MainActivity extends Activity {
             return true;
         });
         panel.addView(restart, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        setContentView(panel);
+        setGameContent(panel);
         restart.setFocusableInTouchMode(true);
         restart.requestFocus();
     }
 
     private void fullscreen() {
-        Window window = getWindow();
-        window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+        View decor = getWindow().getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController controller = decor.getWindowInsetsController();
+            if (controller != null) {
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            }
+            return;
+        }
+        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
                 | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                 | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+    }
+
+    private void setGameContent(View view) {
+        FrameLayout surface = new FrameLayout(this);
+        surface.setBackgroundColor(Color.BLACK);
+        surface.addView(view, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        // Handle cutouts even with a system WebView too old to expose CSS safe-area insets.
+        surface.setOnApplyWindowInsetsListener((layout, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                int handled = WindowInsets.Type.displayCutout() | WindowInsets.Type.captionBar();
+                Insets safe = insets.getInsets(handled);
+                layout.setPadding(safe.left, safe.top, safe.right, safe.bottom);
+                return new WindowInsets.Builder(insets)
+                        .setDisplayCutout(null).setInsets(handled, Insets.NONE).build();
+            }
+            if (Build.VERSION.SDK_INT >= 28) {
+                DisplayCutout cutout = insets.getDisplayCutout();
+                if (cutout == null) layout.setPadding(0, 0, 0, 0);
+                else layout.setPadding(cutout.getSafeInsetLeft(), cutout.getSafeInsetTop(),
+                        cutout.getSafeInsetRight(), cutout.getSafeInsetBottom());
+                return insets.consumeDisplayCutout();
+            }
+            return insets;
+        });
+        setContentView(surface);
     }
 
     @Override
@@ -124,6 +175,13 @@ public final class MainActivity extends Activity {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) fullscreen();
         else if (controllers != null) controllers.clear();
+        sendWindowState();
+    }
+
+    private void sendWindowState() {
+        if (game == null) return;
+        game.evaluateJavascript("window.OmoriAndroidMedia && OmoriAndroidMedia.setWindowActive("
+                + (resumed && hasWindowFocus()) + ")", null);
     }
 
     @Override
@@ -146,10 +204,10 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        resumed = false;
         if (controllers != null) controllers.clear();
+        sendWindowState();
         if (game != null) {
-            game.evaluateJavascript("if (window.WebAudio && WebAudio._context"
-                    + " && WebAudio._context.state === 'running') WebAudio._context.suspend();", null);
             game.onPause();
         }
         super.onPause();
@@ -158,7 +216,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
         if (game != null) game.onResume();
+        sendWindowState();
     }
 
     private void releaseGame() {

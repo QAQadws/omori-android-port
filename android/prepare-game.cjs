@@ -11,7 +11,7 @@ const generated = path.resolve(process.argv[2]);
 const game = path.join(generated, 'assets', 'game');
 const englishSource = process.env.OMORI_ENGLISH_ROOT
     ? path.resolve(process.env.OMORI_ENGLISH_ROOT) : path.join(__dirname, 'locales-src', 'en');
-const portScripts = ['gamepad.js', 'controls-layout.js', 'controls.js', 'language-game.js', 'language-menu.js', 'large-pictures.js', 'persistence.js'];
+const portScripts = ['gamepad.js', 'controls-layout.js', 'controls.js', 'language-game.js', 'language-menu.js', 'large-pictures.js', 'persistence.js', 'media.js'];
 const extensions = {
     audio: ['.ogg', '.m4a'], data: ['.json', '.yaml'], fonts: ['.ttf', '.otf', '.css'],
     icon: ['.png'], img: ['.png', '.jpg', '.json', '.yaml'], js: ['.js'],
