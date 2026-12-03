@@ -325,6 +325,72 @@ test('CallEvent retries an asset failure only while its command is waiting and u
     assert.deepEqual(requested, ['/data/Map006.json', '/data/Map006.json', '/data/Map009.json']);
 });
 
+test('a second map starts its own CallEvent load and retires the source map retry', async () => {
+    let attempts = 0;
+    const target = '/data/Map006.json';
+    const {ctx} = game({
+        host: {exists: key => /^data\/Map\d+\.json$/.test(key)},
+        fetch: async url => {
+            if (url === target && ++attempts === 1) return {ok: false, status: 503};
+            return {ok: true, text: () => source(url.slice(1))};
+        }
+    });
+    let cancelled = false;
+    let timer;
+    let sourceMap = 108;
+    ctx.$gameMap = {mapId: () => sourceMap};
+    ctx.ResourceHandler.createLoader = (path, read) => {
+        const retry = () => { timer = read; };
+        retry.cancel = () => {
+            if (path === target.slice(1) && timer) {
+                cancelled = true;
+                timer = undefined;
+            }
+        };
+        return retry;
+    };
+    const read = text => vm.runInContext(text, ctx);
+    read(source('js/rpg_objects.js'));
+    read('Game_Interpreter.requestImages = function() {};');
+    const plugin = 'js/plugins/YEP_CallEvent.js';
+    read(transform(plugin, source(plugin)));
+
+    function call(eventId, line) {
+        const interpreter = new ctx.Game_Interpreter();
+        interpreter.setup([{code: 356, indent: 0, parameters: [line]}], eventId);
+        interpreter.executeCommand();
+        return interpreter;
+    }
+    await ctx.DataManager.loadMapData(108);
+    const line = ctx.$dataMap.events.flatMap(event => event ? event.pages.flatMap(page => page.list) : [])
+        .find(command => command.code === 356 && command.parameters[0] === 'CallEvent 1, Map 6').parameters[0];
+    const first = call(1, line);
+    await tick();
+    first.updateWaitCount();
+    first.executeCommand();
+    assert.equal(typeof timer, 'function');
+
+    sourceMap = 109;
+    await ctx.DataManager.loadMapData(sourceMap);
+    assert.equal(cancelled, true);
+    const orangeLine = ctx.$dataMap.events[9].pages[0].list.find(command =>
+        command.code === 356 && command.parameters[0].startsWith('CallEvent ')).parameters[0];
+    const orange = call(9, orangeLine);
+    await tick();
+    orange.updateWaitCount();
+    orange.executeCommand();
+    const cached = ctx.OmoriAndroid.callEventMap(6);
+    assert.equal(attempts, 2);
+    assert.equal(cached.events[86].name, 'ORAGNE JOE');
+    assert.equal(typeof cached.data, 'undefined');
+    assert.equal(orange._childInterpreter._list, cached.events[86].pages[0].list);
+
+    // Scene_Map opens again on return from the stock pause menu.
+    await ctx.DataManager.loadMapData(109);
+    assert.equal(ctx.OmoriAndroid.callEventMap(6), cached);
+    assert.equal(attempts, 2);
+});
+
 test('MV transfers and reopening a saved map run the original onLoad aliases and Tiled readiness check', async () => {
     const requested = [];
     const {ctx} = game({fetch: async url => {

@@ -247,6 +247,16 @@ exports.transform = function transform(relativePath, source) {
             'const key = this._generateCacheKey(path);\n        const buffer = this._cache.get(key) || new WebAudio(path);');
         source = replaceRequired(source, 'this._cache.reserve(this._generateCacheKey(path), buffer,',
             'this._cache.reserve(key, buffer,');
+        source = replaceRequired(source, 'Scene_Map.prototype.releaseAssets = function() {',
+            'Scene_Map.prototype.releaseAssets = function(mapId) {');
+        source = replaceRequired(source, 'return element.MapId === $gameMap.mapId();', 'return element.MapId === mapId;');
+        // Returning from a menu creates another Scene_Map. Loading a save can replace
+        // $gameMap before the next scene, so use the last scene's preload owner.
+        source = replaceRequired(source, '    this.releaseAssets();', `    const nextMapId = this._transfer ? $gamePlayer.newMapId() : $gameMap.mapId();
+    const previousMapId = Aetherflow.Preload.preloadedMapId;
+    if (previousMapId !== undefined && previousMapId !== nextMapId) this.releaseAssets(previousMapId);`);
+        source = replaceRequired(source, '    this.preloadAssets();',
+            '    Aetherflow.Preload.preloadedMapId = $gameMap.mapId();\n    this.preloadAssets();');
         // A queued effect still belongs to Stop SE, even before it has a source node.
         source = replaceRequired(source, 'return audio.isPlaying();',
             'return audio.isPlaying() || (!audio.isReady() && audio._autoPlay);');

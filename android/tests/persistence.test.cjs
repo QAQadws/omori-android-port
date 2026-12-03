@@ -23,6 +23,7 @@ function fixture(files = new Map()) {
         console: {warn() {}}, Scene_Map: class { start() {} update() {} detachReservation() {this.released = true;} },
         crypto: webcrypto,
         Scene_OmoriFile: class {loadGame() {}}, $gameTemp: {},
+        Bitmap: class {_onError() {}}, ImageManager: {_imageCache: {_items: {}}},
         SceneManager: {isFocus: () => true, catchException(error) {throw error;}}, Scene_OmoriTitleScreen: class {},
         Graphics: {render() {this._rendered = !this.skipFrame;}},
         LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
@@ -136,7 +137,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.$dataSystem = JSON.parse(source('data/System.json'));
     ctx.PluginManager = {parameters: () => ({})};
     ctx.Utils = {isOptionValid: () => false};
-    ctx.ImageManager = {isObjectCharacter: () => false, clearRequest() {}};
+    Object.assign(ctx.ImageManager, {isObjectCharacter: () => false, clearRequest() {}});
     ctx.Graphics.frameCount = 1;
     ctx.console.error = () => {};
     ctx.StorageManager.isLocalMode = () => true;
@@ -311,8 +312,9 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     assert.equal(target, ctx.Scene_Map);
 });
 
-test('ordinary loads restore the previous session and file menu on setup or map retry failure', () => {
-    const {ctx, read, files} = fixture();
+function ordinaryLoadFixture() {
+    const state = fixture();
+    const {ctx, read, files} = state;
     const liveParty = {}, liveMap = {}, liveTiles = {}, work = [];
     const controls = {followerControl: true, followerControlId: 2, followerStop: true, followerCollision: true};
     Object.assign(ctx, {$gameParty: liveParty, $dataMap: liveMap, Graphics: {frameCount: 50},
@@ -321,7 +323,7 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     Object.assign(ctx.AudioManager, {saveBgm: () => 'old bgm', saveBgs: () => 'old bgs',
         replayBgm(value) {work.push(value);}, replayBgs(value) {work.push(value);}});
     Object.assign(ctx.DataManager, {_lastAccessedId: 1, _tempTiledData: liveTiles});
-    ctx.ImageManager = {clearRequest() {work.push('clear');}};
+    ctx.ImageManager.clearRequest = () => work.push('clear');
     ctx.Scene_Base = class {terminate() {}};
     ctx.Scene_OmoriFile = class {
         constructor() {
@@ -344,7 +346,7 @@ test('ordinary loads restore the previous session and file menu on setup or map 
         const start = file.indexOf('Scene_OmoriFile.prototype.' + method + ' = function(');
         read(file.slice(start, file.indexOf('\n};', start) + 3));
     }
-    let failAfterLoad = true;
+    let loadError;
     ctx.DataManager.loadGame = id => {
         ctx.$gameParty = {id};
         ctx.DataManager._lastAccessedId = id;
@@ -352,12 +354,18 @@ test('ordinary loads restore the previous session and file menu on setup or map 
             ctx.Graphics.frameCount = 200;
             ctx.Playtime_Manager.accumulator = 100;
             ctx.EXA.FC.followerControl = false;
-            if (failAfterLoad) throw Error('late load hook');
+            if (loadError) throw loadError;
         }};
         return true;
     };
     ctx.$dataSystem.versionId = 1;
     files.set(2, 'original bytes');
+    return {...state, liveParty, liveMap, liveTiles, work, controls, failLoad(error) {loadError = error;}};
+}
+
+test('ordinary loads restore the previous session and file menu on setup or map retry failure', () => {
+    const {ctx, files, liveParty, liveMap, liveTiles, work, controls, failLoad} = ordinaryLoadFixture();
+    failLoad(Error('late load hook'));
     ctx.OmoriPersistence.install();
     const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
     menu.loadGame();
@@ -373,7 +381,7 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     assert.equal(ctx.Playtime_Manager.accumulator, 10);
     assert.deepEqual(ctx.EXA.FC, controls);
 
-    failAfterLoad = false;
+    failLoad();
     menu.loadGame();
     menu.terminate();
     const brokenMapScene = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
@@ -397,6 +405,106 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     assert.equal(files.get(2), 'original bytes');
     assert.deepEqual(work, ['old bgm', 'old bgs', 'buzzer', 'old bgm', 'old bgs', 'clear', 'buzzer']);
     assert.throws(() => ctx.SceneManager.catchException(Error('other error')), /other error/);
+});
+
+test('a broken destination tileset abandons a pending load and cannot poison later image loads', () => {
+    const {ctx, files, read, liveParty} = ordinaryLoadFixture();
+    const filename = 'js/rpg_core.js';
+    const core = transform(filename, source(filename));
+    const slice = name => {
+        const start = core.indexOf(name);
+        return core.slice(start, core.indexOf('\n};', start) + 3);
+    };
+    read(core.slice(core.indexOf('function ResourceHandler()')));
+    for (const method of ['isReady', 'isRequestOnly', '_onError', '_requestImage']) {
+        read(slice('Bitmap.prototype.' + method + ' = function('));
+    }
+    const timers = new Map();
+    let requests = 0, lastTimer = 0;
+    Object.assign(ctx, {
+        setTimeout(callback) {timers.set(++lastTimer, callback); return lastTimer;},
+        clearTimeout(id) {timers.delete(id);},
+        Image: class {
+            listeners = new Map();
+            set src(url) {requests++;}
+            addEventListener(type, handler) {this.listeners.set(type, handler);}
+            removeEventListener(type, handler) {
+                if (this.listeners.get(type) === handler) this.listeners.delete(type);
+            }
+            fail() {this.listeners.get('error')?.();}
+        },
+        Decrypter: {checkImgIgnore: () => false, hasEncryptedImages: false}
+    });
+    Object.assign(ctx.Bitmap, {_reuseImages: []});
+    Object.assign(ctx.Bitmap.prototype, {_onLoad() {}, removeLoadListeners() {this._image.listeners.clear();}});
+    Object.assign(ctx.Graphics, {printLoadingError(url) {this.loadingError = url;}});
+    ctx.SceneManager.stop = function () {this._stopped = true;};
+    ctx.OmoriPersistence.install();
+
+    const cache = ctx.ImageManager._imageCache._items;
+    function bitmap(url) {
+        const image = new ctx.Bitmap();
+        image._decodeAfterRequest = true;
+        image._requestImage(url);
+        cache[url] = {bitmap: image};
+        return image;
+    }
+    function beginLoad() {
+        const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+        menu.loadGame();
+        menu.terminate();
+        ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+    }
+    const retained = bitmap('img/system/Window.png');
+    retained._loadingState = 'loaded';
+    const previousPending = bitmap('img/system/IconSet.png');
+    beginLoad();
+    const roof = 'img/tilesets/DW_SnowForest.png';
+    const failed = bitmap(roof);
+    const start = requests;
+    for (let i = 0; i < 3; i++) {
+        failed._image.fail();
+        const retry = timers.get(lastTimer);
+        timers.delete(lastTimer);
+        retry();
+    }
+    assert.equal(requests - start, 3);
+    const abandoned = bitmap('img/tilesets/DW_Otherworld.png');
+    abandoned._image.fail();
+    const stale = timers.get(lastTimer);
+    assert.ok(stale);
+
+    failed._image.fail();
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(files.get(2), 'original bytes');
+    assert.equal(ctx.ResourceHandler.exists(), false);
+    assert.equal(ctx.SceneManager._stopped, undefined);
+    assert.equal(cache[roof], undefined);
+    assert.equal(cache['img/tilesets/DW_Otherworld.png'], undefined);
+    assert.equal(cache['img/system/Window.png'].bitmap, retained);
+    assert.equal(cache['img/system/IconSet.png'].bitmap, previousPending);
+    assert.equal(timers.size, 0);
+    const after = requests;
+    stale();
+    assert.equal(requests, after, 'an abandoned queued retry cannot reopen the error');
+
+    beginLoad();
+    const replacement = bitmap(roof);
+    assert.notEqual(replacement, failed);
+    replacement._loadingState = 'loaded';
+    const loadedMap = ctx.SceneManager._scene;
+    loadedMap.start();
+    // An image requested during ordinary active gameplay still offers Retry.
+    ctx.ResourceHandler._defaultRetryInterval = [];
+    const gameplayImage = 'img/pictures/QA-gameplay.png';
+    bitmap(gameplayImage)._image.fail();
+    assert.equal(ctx.SceneManager._scene, loadedMap);
+    assert.equal(ctx.SceneManager._stopped, true);
+    assert.equal(ctx.ResourceHandler.exists(), true);
+    assert.equal(ctx.Graphics.loadingError, gameplayImage);
 });
 
 test('a settings write failure leaves the original language and document active until a retry succeeds', () => {

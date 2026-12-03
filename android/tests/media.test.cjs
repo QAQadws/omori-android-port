@@ -14,6 +14,7 @@ const core = transform(coreFile, originalCore);
 const yspScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YSP_VideoPlayer.js'), 'utf8');
 const objects = fs.readFileSync(path.join(__dirname, '../../js/rpg_objects.js'), 'utf8');
 const managers = fs.readFileSync(path.join(__dirname, '../../js/rpg_managers.js'), 'utf8');
+const scenes = fs.readFileSync(path.join(__dirname, '../../js/rpg_scenes.js'), 'utf8');
 const preloadFile = 'js/plugins/Aetherflow_PreloadEverything.js';
 const preloadScript = transform(preloadFile, fs.readFileSync(path.join(__dirname, '../..', preloadFile), 'utf8'));
 const yepCoreScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YEP_CoreEngine.js'), 'utf8');
@@ -1065,6 +1066,34 @@ test('Stop SE preserves independently reserved loads and static effects', () => 
     assert.equal(staticEffect.isPlaying(), true);
 });
 
+function mapAssetPreloads(context, activeMap) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../js/plugins.js'), 'utf8'), context);
+    const plugin = context.$plugins.find(entry => entry.name === 'Aetherflow_PreloadEverything');
+    assert.equal(plugin.status, true);
+    const containers = JSON.parse(plugin.parameters.PreloadMaps).map(raw => {
+        const {MapId, Audio, Images} = JSON.parse(raw);
+        return {MapId: Number(MapId), Audio: JSON.parse(Audio || '[]'), Images: JSON.parse(Images || '[]')};
+    });
+    context.Aetherflow.Preload = {MapContainers: containers};
+    let destination;
+    context.$gameMap = {mapId: () => activeMap};
+    context.$gamePlayer = {newMapId: () => destination, performTransfer() { activeMap = destination; }};
+    context.Scene_Map = class { createDisplayObjects() {} };
+    context.ImageManager = {releaseItem() {}, reserveNormalBitmap() {}};
+    vm.runInContext(methods(scenes, 'Scene_Map.prototype.onMapLoaded =', 'Scene_Map.prototype.start ='), context);
+    vm.runInContext(preloadScript.slice(preloadScript.indexOf('Scene_Map.prototype.releaseAssets =')), context);
+    return {
+        containers,
+        loadMap(target) {
+            destination = target;
+            const scene = new context.Scene_Map();
+            scene._transfer = target !== undefined;
+            scene.onMapLoaded();
+        },
+        restoreMap(mapId) { activeMap = mapId; }
+    };
+}
+
 test('the Pyrefly Forest map preload reserves the already decoded candle effect without loading it again', () => {
     const {context, AudioManager, Game_Interpreter, Graphics, ResourceHandler, requests, decoding, pcm} = audioEngine();
     const readMap = id => JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/Map' + id + '.json'), 'utf8'));
@@ -1081,36 +1110,66 @@ test('the Pyrefly Forest map preload reserves the already decoded candle effect 
     decoding.shift().done(pcm);
     assert.equal(effect.isReady(), true);
 
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../js/plugins.js'), 'utf8'), context);
-    const plugin = context.$plugins.find(entry => entry.name === 'Aetherflow_PreloadEverything');
-    assert.equal(plugin.status, true);
-    context.Aetherflow.Preload = {MapContainers: JSON.parse(plugin.parameters.PreloadMaps).map(raw => {
-        const {MapId, Audio, Images} = JSON.parse(raw);
-        return {MapId: Number(MapId), Audio: JSON.parse(Audio || '[]'), Images: JSON.parse(Images || '[]')};
-    })};
-    assert.deepEqual(context.Aetherflow.Preload.MapContainers.find(map => map.MapId === 155).Audio, ['se/SE_light_match']);
     const route = [161, 160, 158, 156, 154, 155];
     const exits = [1, 1, 1, 1, 2];
-    let mapId = route[0];
-    let destination;
-    context.Scene_Map = class { onMapLoaded() { mapId = destination; } };
-    context.$gameMap = {mapId: () => mapId};
-    context.ImageManager = {releaseItem() {}, reserveNormalBitmap() {}};
-    vm.runInContext(preloadScript.slice(preloadScript.indexOf('Scene_Map.prototype.releaseAssets =')), context);
+    const {containers, loadMap} = mapAssetPreloads(context, route[0]);
+    assert.deepEqual(containers.find(map => map.MapId === 155).Audio, ['se/SE_light_match']);
     for (const [index, exit] of exits.entries()) {
-        destination = route[index + 1];
-        const originalExit = readMap(mapId).events[exit];
+        const destination = route[index + 1];
+        const originalExit = readMap(context.$gameMap.mapId()).events[exit];
         assert.ok(originalExit.pages.some(page => page.list.some(entry =>
             entry.parameters[0] === '$gameVariables.setValue(9, ' + destination + ');')));
-        new context.Scene_Map().onMapLoaded();
+        loadMap(destination);
     }
 
-    assert.equal(mapId, 155);
+    assert.equal(context.$gameMap.mapId(), 155);
     assert.equal(AudioManager._cache.get(url), effect);
     assert.equal(AudioManager._cache._items[url].reservationId, AudioManager._defaultReservationId);
     assert.deepEqual(requests.map(request => request.url), [url]);
     assert.equal(AudioManager.isReady(), true);
     assert.equal(ResourceHandler.exists(), false);
+});
+
+test('Toast Grave reuses its notes after reopening a menu and releases them when leaving or loading elsewhere', () => {
+    const {context, AudioManager, Game_Interpreter, Graphics, ResourceHandler, requests, decoding, pcm} = audioEngine();
+    const {containers, loadMap, restoreMap} = mapAssetPreloads(context, 92);
+    const notes = containers.find(map => map.MapId === 334).Audio.map(name => 'audio/' + name + '.ogg');
+    assert.equal(notes.length, 17);
+    loadMap(334);
+    assert.deepEqual(requests.map(request => request.url), notes);
+    for (const request of requests) {
+        request.respond(200);
+        decoding.shift().done(pcm);
+    }
+    const original = notes.map(name => AudioManager._cache.get(name));
+    assert.equal(AudioManager.isReady(), true);
+
+    const note = mapEventList('Map334.json', 8, 0)[0];
+    assert.equal(note.code, 250);
+    assert.equal(note.parameters[0].name, 'toast_C');
+    const interpreter = new Game_Interpreter();
+    interpreter._params = note.parameters;
+    Graphics.frameCount = 0;
+    interpreter.command250();
+
+    loadMap(); // Closing the menu creates a new Scene_Map without a transfer.
+    loadMap(334); // A transfer within the same map keeps its preloads too.
+    assert.equal(requests.length, notes.length);
+    assert.ok(notes.every((name, index) => AudioManager._cache.get(name) === original[index]));
+    assert.equal(ResourceHandler.exists(), false);
+
+    loadMap(92);
+    assert.ok(notes.every(name => !AudioManager._cache.get(name)));
+    AudioManager.stopSe();
+    loadMap(334);
+    assert.equal(requests.length, notes.length * 2);
+    for (const request of requests.slice(notes.length)) {
+        request.respond(200);
+        decoding.shift().done(pcm);
+    }
+    restoreMap(92); // Loading a slot replaces $gameMap before Scene_Map.create.
+    loadMap();
+    assert.ok(notes.every(name => !AudioManager._cache.get(name)));
 });
 
 test('duplicate system reservations share one pending sound and preserve its retry', () => {

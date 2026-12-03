@@ -199,14 +199,41 @@
         let lastShortcut;
         let resuming = false;
         const clearedBrowserButtons = new Map();
+        const heldKeys = new Set();
+        const suppressedKeys = new Set();
         window.addEventListener('gamepaddisconnected', event => {
             const index = event.gamepad.index * 2 + 1;
             clearedBrowserButtons.delete(index);
             shortcutHolds.delete(index);
             delete activePads[index];
         });
-        window.addEventListener('blur', () => { focused = false; clearNativePads(); clear(); });
+        window.addEventListener('blur', () => { focused = false; heldKeys.clear(); clearNativePads(); clear(); });
         window.addEventListener('focus', () => { resuming = !focused; focused = true; });
+        // Filter before both MV's gameplay listener and OMORI's raw typing listener.
+        document.addEventListener('keydown', event => {
+            const code = event.keyCode;
+            const fresh = !event.repeat && !heldKeys.has(code);
+            if (fresh) suppressedKeys.delete(code); // A release can be missed while unfocused.
+            heldKeys.add(code);
+            const retry = isRetryPending();
+            if (retry) suppressedKeys.add(code);
+            if (!suppressedKeys.has(code)) return;
+            event.stopImmediatePropagation();
+            const confirm = retry && Input.keyMapper[code] === 'ok';
+            const onRetryButton = retry && event.target && event.target.matches &&
+                event.target.matches('#ErrorPrinter.android-loading-error button');
+            const navigateDialog = retry && !confirm &&
+                (code === 9 || (onRetryButton && fresh && (code === 13 || code === 32)));
+            if (!navigateDialog) event.preventDefault();
+            if (confirm && fresh) ResourceHandler.retry();
+        }, true);
+        document.addEventListener('keyup', event => {
+            heldKeys.delete(event.keyCode);
+            const retry = isRetryPending();
+            if (!suppressedKeys.delete(event.keyCode) && !retry) return;
+            event.stopImmediatePropagation();
+            if (!retry) event.preventDefault();
+        }, true);
         const mapped = new Set();
         const padActions = new Set();
         const clearInput = Input.clear;
@@ -227,7 +254,9 @@
 
         const printLoadingError = Graphics.printLoadingError;
         Graphics.printLoadingError = function (url) {
+            for (const code of heldKeys) suppressedKeys.add(code);
             Input.clear();
+            if (window.KeyboardInput) KeyboardInput.clear();
             if (window.TouchInput && TouchInput.clear) TouchInput.clear();
             return printLoadingError.call(this, url);
         };

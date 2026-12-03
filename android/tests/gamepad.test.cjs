@@ -13,6 +13,7 @@ const core = read('js/rpg_core.js');
 const baseFile = 'js/plugins/Omori BASE.js';
 const base = transform(baseFile, read(baseFile));
 const fixes = read('js/plugins/GTP_OmoriFixes.js');
+const nameInput = read('js/plugins/Omori Name Input.js');
 const optionsFile = 'js/plugins/Omori Main Menu - Scene Options.js';
 const options = transform(optionsFile, read(optionsFile));
 const qte = read('js/plugins/Omori Map QTE.js');
@@ -32,12 +33,14 @@ function method(source, name, indent = '') {
 function game() {
     const pads = [];
     const events = {};
+    const documentEvents = {};
     const extraButtons = [];
     const ctx = vm.createContext({
         SceneManager: {}, ConfigManager: {}, KeyboardInput: {clear() {}},
         LanguageManager: {getInputName: (type, index) => type + index},
         TouchInput: {isPressed: () => false, isTriggered: () => false},
         Graphics: {printLoadingError() {}}, ResourceHandler: {exists: () => false},
+        document: {addEventListener: (name, callback) => { documentEvents[name] = callback; }},
         navigator: {getGamepads: () => pads},
         OmoriControls: {refreshMapping() {}, setRemapping: state => extraButtons.push(state),
             visible: true, toggleVisibility() { this.visible = !this.visible; }},
@@ -64,7 +67,7 @@ function game() {
         'ConfigManager.setDefaultKeyboardKeyMap(); ConfigManager.setDefaultGamepadKeyMap();',
         bridge, 'OmoriGamepad.install(); Input.clear();'
     ].join('\n'), ctx);
-    return Object.assign(ctx, {pads, events, extraButtons});
+    return Object.assign(ctx, {pads, events, documentEvents, extraButtons});
 }
 
 function physical(id = 'Sony 054c', index = 0) {
@@ -549,6 +552,72 @@ test('a Retry dialog discards queued gameplay presses and its confirm does not p
         Input.update();
         assert.equal(Input.dir4, 6, source + ' did not accept a fresh press');
     }
+});
+
+test('resource Retry consumes held and repeated keyboard keys without typing or playing them back', () => {
+    const ctx = game();
+    vm.runInContext(nameInput.slice(nameInput.indexOf('function KeyboardInput()'),
+        nameInput.indexOf('_TDS_.NameInput.SceneManager_initInput')) + '\nKeyboardInput.clear();', ctx);
+    const {Graphics, Input, KeyboardInput, ResourceHandler, documentEvents} = ctx;
+    let waiting = false;
+    ResourceHandler.exists = () => waiting;
+    ResourceHandler.retry = () => { waiting = false; };
+    function key(keyCode, phase = 'down', repeat = false, target) {
+        const event = {keyCode, repeat, target, getModifierState: () => false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() { this.stopped = true; }};
+        documentEvents['key' + phase]?.(event);
+        if (!event.stopped) {
+            const handler = phase === 'down' ? '_onKeyDown' : '_onKeyUp';
+            Input[handler](event);
+            KeyboardInput[handler](event);
+        }
+        return event;
+    }
+
+    key(39); // A key held before Retry opens.
+    key(90); // Default keyboard confirm.
+    Graphics.printLoadingError('data/Map132.json');
+    waiting = true;
+    key(88); // Cancel during Retry.
+    key(65); // A gameplay action and a raw name-entry character.
+    const tab = key(9);
+    assert.equal(tab.defaultPrevented, undefined, 'Tab can still focus the Retry button');
+    key(9, 'up');
+    assert.equal(key(13, 'down', false, {matches: () => false}).defaultPrevented, true,
+        'Enter cannot activate a layout button behind Retry');
+    key(13, 'up');
+    assert.equal(key(32, 'down', false, {matches: () => true}).defaultPrevented, undefined,
+        'Space can activate the focused Retry button');
+    assert.equal(key(32, 'up').defaultPrevented, undefined, 'native Space activation completes on keyup');
+    key(90, 'down', true);
+    assert.equal(waiting, true, 'a held confirm must not dismiss Retry');
+    key(90, 'up');
+    assert.ok(key(90).defaultPrevented, 'consume the mapped keyboard confirm');
+    assert.equal(waiting, false);
+
+    for (const held of [39, 88, 65, 90]) key(held, 'down', true);
+    Input.update();
+    KeyboardInput.update();
+    assert.equal(Input.dir4, 0);
+    for (const action of ['cancel', 'tag', 'ok']) assert.equal(Input.isPressed(action), false, action);
+    for (const character of ['A', 'X', 'Z']) assert.equal(KeyboardInput.isTriggered(character), false, character);
+
+    Input.keyMapper[13] = 'ok';
+    key(13);
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), true);
+    key(90, 'up');
+    Input.update();
+    assert.equal(Input.isPressed('ok'), true, 'Retry keyup cannot release a different current confirm');
+    key(13, 'up');
+    for (const held of [39, 88, 65]) key(held, 'up');
+    Input.update();
+    key(90);
+    Input.update();
+    KeyboardInput.update();
+    assert.equal(Input.isTriggered('ok'), true, 'next fresh confirm reaches gameplay');
+    assert.equal(KeyboardInput.isTriggered('Z'), true, 'next fresh key reaches normal typing');
 });
 
 test('holding the button that opened remapping cannot bind it, and Android Back leaves either column', () => {

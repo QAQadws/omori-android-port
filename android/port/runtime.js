@@ -128,6 +128,7 @@
 
     const callEventMaps = new Map();
     const emptyCallEventMap = {events: []};
+    let callEventSource;
     let loadedMapId;
 
     function callEventMap(mapId) {
@@ -145,10 +146,13 @@
 
             async function read() {
                 try {
-                    const map = JSON.parse(await readAsset(key));
+                    const text = await readAsset(key);
+                    if (callEventMaps.get(mapId) !== entry) return;
+                    const map = JSON.parse(text);
                     if (!map || !Array.isArray(map.events)) throw new Error('Invalid event map: ' + key);
-                    entry.map = map;
+                    entry.map = {events: map.events};
                 } catch (error) {
+                    if (callEventMaps.get(mapId) !== entry) return;
                     console.error(error);
                     entry.failed = true;
                 }
@@ -257,6 +261,14 @@
         DataManager.loadMapData = function (mapId) {
             const request = ++generation;
             const scene = SceneManager._scene;
+            if (mapId !== callEventSource) {
+                // A transfer drops the old map's parallel event readers. A menu round trip keeps them cached.
+                for (const entry of callEventMaps.values()) {
+                    if (!entry.map) entry.retry.cancel();
+                }
+                callEventMaps.clear();
+                callEventSource = mapId;
+            }
             loadedMapId = undefined;
             this.unloadTiledMapData();
             this._mapLoader = false;

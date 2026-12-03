@@ -212,6 +212,26 @@
     let checkpoint;
     let ordinaryLoad;
 
+    function isPendingBitmap(bitmap) {
+        return !bitmap.isRequestOnly() && !bitmap.isReady();
+    }
+
+    function capturePendingBitmaps() {
+        return new Set(Object.values(ImageManager._imageCache._items)
+            .map(item => item.bitmap).filter(isPendingBitmap));
+    }
+
+    function discardMapBitmaps(previous) {
+        const items = ImageManager._imageCache._items;
+        for (const key of Object.keys(items)) {
+            const {bitmap} = items[key];
+            if (!isPendingBitmap(bitmap) || previous.has(bitmap)) continue;
+            if (bitmap._loader) bitmap._loader.cancel();
+            bitmap.removeLoadListeners();
+            delete items[key];
+        }
+    }
+
     function captureSession() {
         const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
             .map(name => [name, window[name]]);
@@ -230,6 +250,7 @@
             // A partially created Scene_Map cannot run its normal terminate hook.
             manager._scene = null;
             manager._sceneStarted = false;
+            discardMapBitmaps(failed.previousImages);
             failed.scene.detachReservation();
             ImageManager.clearRequest();
         }
@@ -256,6 +277,7 @@
             // A partly initialized map cannot safely execute its terminate hook.
             manager._scene = null;
             manager._sceneStarted = false;
+            discardMapBitmaps(failed.previousImages);
             failed.target.detachReservation();
             ImageManager.clearRequest();
             manager.goto(Scene_OmoriFile);
@@ -264,17 +286,18 @@
         SoundManager.playBuzzer();
     }
 
+    function activeSaveMap(scene) {
+        if (!scene || SceneManager._scene !== scene) return;
+        if (checkpoint && checkpoint.scene === scene) return checkpoint;
+        if (ordinaryLoad && ordinaryLoad.target === scene) return ordinaryLoad;
+    }
+
     function failSaveMap(scene, error) {
-        if (!scene || SceneManager._scene !== scene) return false;
-        if (checkpoint && checkpoint.scene === scene) {
-            abandonCheckpoint(SceneManager, error);
-            return true;
-        }
-        if (ordinaryLoad && ordinaryLoad.target === scene) {
-            restoreFileScene(SceneManager, ordinaryLoad, error);
-            return true;
-        }
-        return false;
+        const load = activeSaveMap(scene);
+        if (!load) return false;
+        if (load === checkpoint) abandonCheckpoint(SceneManager, error);
+        else restoreFileScene(SceneManager, load, error);
+        return true;
     }
 
     function installOrdinaryLoad() {
@@ -308,7 +331,7 @@
                 AudioManager.replayBgs(bgs);
             };
 
-            const pending = {source: this, target: null, restore};
+            const pending = {source: this, target: null, restore, previousImages: capturePendingBitmaps()};
             try {
                 load.call(this);
                 if (this._loadSuccess) {
@@ -367,9 +390,10 @@
         if (!StorageManager.exists(44) || hasNewerOrdinarySave()) return;
         const restore = captureSession();
         const frameCount = Graphics.frameCount;
+        const previousImages = capturePendingBitmaps();
         if (!DataManager.loadGame(44)) return;
 
-        checkpoint = {restore, frameCount, scene: null};
+        checkpoint = {restore, frameCount, scene: null, previousImages};
         try {
             boot.fadeOutAll();
             if ($gameSystem.versionId() !== $dataSystem.versionId) {
@@ -435,6 +459,17 @@
             return id === 44 ? StorageManager.exists(id) : isGameFile.call(this, id);
         };
         installOrdinaryLoad();
+        const onBitmapError = Bitmap.prototype._onError;
+        Bitmap.prototype._onError = function () {
+            onBitmapError.call(this);
+            const scene = SceneManager._scene;
+            const load = activeSaveMap(scene);
+            // Required images hold Scene_Map.isReady() even after its map data has loaded.
+            // MV calls _onError from its retry handler only after the attempts are exhausted.
+            if (load && this._loader && !load.previousImages.has(this) && capturePendingBitmaps().has(this)) {
+                failSaveMap(scene, new Error('Could not load ' + this.url));
+            }
+        };
         const catchException = SceneManager.catchException;
         SceneManager.catchException = function (error) {
             if (failSaveMap(this._scene, error)) return;
