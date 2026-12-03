@@ -10,7 +10,7 @@
         android:usesCleartextTraffic="false">
         <activity
             android:name="local.omori.port.MainActivity"
-            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+            android:configChanges="orientation|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen|density|fontScale|uiMode|locale|layoutDirection|colorMode|mcc|mnc"
             android:exported="true"
             android:screenOrientation="sensorLandscape">
             <intent-filter>

@@ -1,0 +1,262 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { transform } = require('../port/transform.cjs');
+
+const root = path.resolve(__dirname, '../..');
+const source = file => fs.readFileSync(path.join(root, file), 'utf8');
+const noop = () => {};
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const response = data => ({ok: true, text: async () => JSON.stringify(data)});
+
+function game(options = {}) {
+    const files = new Map(), loaded = [], errors = [];
+    const host = {
+        gameLanguage: () => 'sc',
+        exists: file => files.has(file),
+        readText: file => files.get(file) ?? null,
+        writeSave(file, text) { files.set(file, text); return true; },
+        removeSave: file => files.delete(file),
+        renameSave(from, to) {
+            if (!files.has(from)) return false;
+            files.set(to, files.get(from));
+            return files.delete(from);
+        },
+        ...options.host
+    };
+    const ctx = vm.createContext({
+        OmoriHost: host, document: {}, sessionStorage: {getItem: noop},
+        addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
+        OmoriGamepad: {install: noop}, OmoriLanguageGame: {install: noop, start: noop},
+        OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
+        SceneManager: {catchException: error => errors.push(error)}, Scene_Boot: class {},
+        Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
+        ResourceHandler: {createLoader: () => noop},
+        StorageManager: {localFilePath: id => '/save/file' + id + '.rpgsave'},
+        DataManager: {
+            unloadTiledMapData() { this._tempTiledData = null; this._tiledLoaded = false; this._tilesetToLoad = 0; },
+            makeEmptyMap() { ctx.$dataMap = {events: []}; },
+            onLoad: data => loaded.push(data.id)
+        }
+    });
+    ctx.window = ctx;
+    vm.runInContext(source('android/port/runtime.js'), ctx);
+    ctx.OmoriAndroid.install([]);
+    ctx.OmoriAndroid.start();
+    return {ctx, host, files, loaded, errors};
+}
+
+test('transfers publish RPG events and all tilesets together, ignoring an older outstanding map', async () => {
+    let finishOldTileset;
+    const assets = {
+        '/data/Map001.json': {id: 1}, '/data/Map002.json': {id: 2},
+        '/maps/map1.json': {tilesets: [{firstgid: 2, source: 'old.json'}]},
+        '/maps/map2.json': {tilesets: [{firstgid: 3, source: '../tiles/new.json'}, {firstgid: 6}]},
+        '/maps/new.json': {tilecount: 3}
+    };
+    const {ctx, loaded} = game({
+        host: {exists: key => Object.hasOwn(assets, '/' + key)},
+        fetch: async url => url === '/maps/old.json'
+            ? new Promise(resolve => { finishOldTileset = resolve; }) : response(assets[url])
+    });
+    const manager = ctx.DataManager;
+    const older = manager.loadMapData(1);
+    await tick();
+    assert.equal(ctx.$dataMap, null);
+    await manager.loadMapData(2);
+    finishOldTileset(response({tilecount: 99}));
+    await older;
+    assert.deepEqual(loaded, [2]);
+    assert.equal(ctx.$dataMap.id, 2);
+    assert.equal(manager._tempTiledData.tilesets[0].tilecount, 3);
+    assert.equal(manager._tempTiledData.tilesets[0].firstgid, 3);
+    assert.equal(manager._tiledLoaded, true);
+});
+
+test('RPG Maker-only maps and the engine empty-map path can both finish loading', async () => {
+    const {ctx, loaded} = game({fetch: async url => {
+        assert.equal(url, '/data/Map003.json');
+        return {ok: true, text: () => source('data/Map003.json')};
+    }});
+    await ctx.DataManager.loadMapData(3);
+    assert.ok(ctx.$dataMap.events);
+    assert.equal(loaded.length, 1);
+    assert.equal(ctx.DataManager._tempTiledData, null);
+    assert.equal(ctx.DataManager._tiledLoaded, true);
+    ctx.DataManager.loadMapData(0);
+    assert.equal(ctx.$dataMap.events.length, 0);
+    assert.equal(ctx.DataManager._tiledLoaded, true);
+});
+
+test('MV transfers and reopening a saved map run the original onLoad aliases and Tiled readiness check', async () => {
+    const requested = [];
+    const {ctx} = game({fetch: async url => {
+        requested.push(url);
+        return response({note: '<chapter:home>', events: [null, {note: '<door>'}]});
+    }});
+    Object.assign(ctx, {Scene_Base: class { create() {} isReady() { return true; } }, Scene_Map: class {},
+        $dataSystem: {}, $dataActors: [], $dataSkills: [], _TDS_: {BattleCommandsList: {}, ActiveChainSkills: {}},
+        Aetherflow: {Preload: {}}, $gameMap: {mapId: () => 39}, $gamePlayer: {newMapId: () => 999}});
+    function install(file, marker, indent = '') {
+        const text = source(file);
+        const start = text.indexOf(marker);
+        const end = text.indexOf('\n' + indent + '};', start) + indent.length + 3;
+        assert.ok(start >= 0 && end > start);
+        vm.runInContext(text.slice(start, end), ctx);
+    }
+    for (const method of ['checkError', 'onLoad', 'extractMetadata', 'isMapLoaded']) {
+        install('js/rpg_managers.js', 'DataManager.' + method + ' = function');
+    }
+    install('js/plugins/YED_Tiled.js', 'var _isMapLoaded = DataManager.isMapLoaded;', '\t');
+    for (const [name, alias] of [['Aetherflow_PreloadEverything', 'Aetherflow.Preload'],
+        ['Battle Commands List', '_TDS_.BattleCommandsList'], ['Active Chain Skills', '_TDS_.ActiveChainSkills']]) {
+        install('js/plugins/' + name + '.js', alias + '.DataManager_onLoad = DataManager.onLoad;');
+    }
+    for (const method of ['create', 'isReady', 'onMapLoaded']) {
+        install('js/rpg_scenes.js', 'Scene_Map.prototype.' + method + ' = function');
+    }
+    let transfers = 0;
+    ctx.$gamePlayer.performTransfer = () => transfers++;
+    for (const transfer of [true, false]) {
+        ctx.$gamePlayer.isTransferring = () => transfer;
+        const scene = new ctx.Scene_Map();
+        scene.createDisplayObjects = noop;
+        scene._mapLoaded = false;
+        scene.create();
+        assert.equal(scene.isReady(), false);
+        await tick();
+        assert.equal(scene.isReady(), true);
+        assert.equal(ctx.$dataMap.meta.chapter, 'home');
+        assert.equal(ctx.$dataMap.events[1].meta.door, true);
+    }
+    assert.deepEqual(requested, ['/data/Map999.json', '/data/Map039.json']);
+    assert.equal(transfers, 1);
+});
+
+test('a transient map error retries, and a superseded retry cannot replace the destination', async () => {
+    let available = false;
+    const {ctx, loaded} = game({
+        fetch: async url => available ? response({id: Number(url.match(/\d+/)[0])}) : {ok: false, status: 503}
+    });
+    const pending = [], shown = [];
+    ctx.setTimeout = retry => pending.push(retry);
+    ctx.SceneManager.stop = () => { ctx.SceneManager._stopped = true; };
+    ctx.SceneManager.resume = () => { ctx.SceneManager._stopped = false; };
+    ctx.Graphics.printLoadingError = url => shown.push(url);
+    ctx.Graphics.eraseLoadingError = noop;
+    const core = source('js/rpg_core.js');
+    vm.runInContext(core.slice(core.indexOf('ResourceHandler._reloaders = [];')), ctx);
+    await ctx.DataManager.loadMapData(1);
+    assert.equal(ctx.$dataMap, null);
+    for (let attempt = 0; attempt < 3; attempt++) await pending.shift()();
+    assert.equal(ctx.ResourceHandler.exists(), true);
+    assert.equal(ctx.SceneManager._stopped, true);
+    assert.deepEqual(shown, ['data/Map001.json']);
+    available = true;
+    ctx.ResourceHandler.retry();
+    await tick();
+    assert.deepEqual(loaded, [1]);
+    assert.equal(ctx.ResourceHandler.exists(), false);
+    assert.equal(ctx.SceneManager._stopped, false);
+    available = false;
+    await ctx.DataManager.loadMapData(3);
+    available = true;
+    await ctx.DataManager.loadMapData(2);
+    await pending.shift()();
+    assert.deepEqual(loaded, [1, 2]);
+});
+
+test('asynchronous desktop plugin errors reach the engine error handler', async () => {
+    const {ctx, errors} = game({fetch: async () => response({id: 1})});
+    ctx.require('fs').readFile('/data/Map001.json', () => { throw Error('invalid event metadata'); });
+    await tick();
+    assert.equal(errors[0].message, 'invalid event metadata');
+});
+
+test('a full disk during backup preserves the original slot even if a stale backup exists', () => {
+    const {ctx, files} = game({host: {writeSave: () => false}});
+    files.set('save/file1.rpgsave', 'current');
+    files.set('save/file1.rpgsave.bak', 'old backup');
+    ctx.DataManager.saveGameWithoutRescue = () => assert.fail('must keep the previous save');
+    assert.equal(ctx.DataManager.saveGame(1), false);
+    assert.equal(files.get('save/file1.rpgsave'), 'current');
+});
+
+test('metadata failure rolls back a slot replacement or a new slot without allocating storage', () => {
+    const {ctx, files} = game();
+    const data = ctx.DataManager;
+    data._lastAccessedId = 3;
+    files.set('save/file1.rpgsave', 'previous bytes');
+    data.saveGameWithoutRescue = function (id) {
+        files.set('save/file' + id + '.rpgsave', 'new game');
+        this._lastAccessedId = id;
+        throw Error('global.rpgsave: out of space');
+    };
+    assert.equal(data.saveGame(1), false);
+    assert.equal(data.saveGame(2), false);
+    assert.deepEqual([...files], [['save/file1.rpgsave', 'previous bytes']]);
+    assert.equal(data._lastAccessedId, 3);
+    data.saveGameWithoutRescue = id => files.set('save/file' + id + '.rpgsave', 'saved') && true;
+    assert.equal(data.saveGame(1), true);
+    assert.equal(files.get('save/file1.rpgsave'), 'saved');
+});
+
+test('the original save UI accepts input again after either slot or title-flag write fails', async () => {
+    const file = 'js/plugins/YIN_OmoriFixes.js';
+    const plugin = transform(file, source(file));
+    const {ctx, files} = game({host: {writeSave: () => false}});
+    files.set('save', '');
+    ctx.Scene_OmoriFile = class {};
+    ctx.StorageManager.localFileDirectoryPath = () => '/save/';
+    ctx.StorageManager.cleanBackup = noop;
+    ctx.$gameSystem = {onBeforeSave: noop};
+    ctx.$gameSwitches = {value: () => false};
+    let buzzes = 0;
+    ctx.SoundManager = {playSave: noop, playBuzzer: () => buzzes++};
+    for (const name of ['DataManager.writeToFileAsync', 'Scene_OmoriFile.prototype.backupSaveFile',
+        'Scene_OmoriFile.prototype.saveGame']) {
+        const start = plugin.indexOf(name + ' = function(');
+        assert.ok(start >= 0);
+        const method = plugin.slice(start).match(/^[\s\S]*?\r?\n\};?/)[0];
+        vm.runInContext(method, ctx);
+    }
+    const scene = new ctx.Scene_OmoriFile();
+    Object.assign(scene, {_saveIndex: 0, savefileId: () => 1, updateSaveIndexCursor: noop,
+        _fileWindows: [{refresh: noop}], _promptWindow: {deactivate: noop, close: noop},
+        _waitingWindow: {show() { this.visible = true; }, clear() { this.visible = false; }}});
+    ctx.DataManager.saveGame = () => false;
+    scene.saveGame();
+    assert.equal(scene._waitingWindow.visible, false);
+    assert.equal(scene._canSelect, true);
+    assert.equal(buzzes, 1);
+
+    scene._canSelect = false;
+    ctx.DataManager.saveGame = () => true;
+    scene.saveGame();
+    assert.equal(scene._waitingWindow.visible, true);
+    await tick();
+    assert.equal(scene._waitingWindow.visible, false);
+    assert.equal(scene._canSelect, true);
+    assert.equal(files.has('save/TITLEDATA'), false);
+});
+
+test('the Mom’s Car event writes one letter for every valid name, including slash keys', () => {
+    const file = 'js/plugins/GTP_OmoriFixes.js';
+    const plugin = transform(file, source(file));
+    const method = plugin.match(/\$\.Print_Something_Txt = function\(\) \{[\s\S]*?\r?\n\t\}/)[0];
+    const {ctx, files} = game();
+    ctx.$ = {};
+    ctx.StorageManager.localFileDirectoryPath = () => '/save/';
+    let name = '阳光';
+    ctx.$gameActors = {actor: () => ({name: () => name})};
+    vm.runInContext(method, ctx);
+    ctx.$.Print_Something_Txt();
+    name = 'A/B\\C';
+    ctx.$.Print_Something_Txt();
+    assert.ok(files.get('save/___for_阳光___.txt').length > 100);
+    assert.equal(files.get('save/___for_A_B_C___.txt'), files.get('save/___for_阳光___.txt'));
+});

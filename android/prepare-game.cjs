@@ -11,7 +11,7 @@ const generated = path.resolve(process.argv[2]);
 const game = path.join(generated, 'assets', 'game');
 const englishSource = process.env.OMORI_ENGLISH_ROOT
     ? path.resolve(process.env.OMORI_ENGLISH_ROOT) : path.join(__dirname, 'locales-src', 'en');
-const portScripts = ['gamepad.js', 'controls-layout.js', 'controls.js', 'language-game.js', 'language-menu.js'];
+const portScripts = ['gamepad.js', 'controls-layout.js', 'controls.js', 'language-game.js', 'language-menu.js', 'large-pictures.js', 'persistence.js'];
 const extensions = {
     audio: ['.ogg', '.m4a'], data: ['.json', '.yaml'], fonts: ['.ttf', '.otf', '.css'],
     icon: ['.png'], img: ['.png', '.jpg', '.json', '.yaml'], js: ['.js'],
@@ -73,6 +73,15 @@ for (const [directory, types] of Object.entries(extensions)) {
         if (relative.startsWith('languages/en/')) return; // Merged with the active game's text schema below.
         stage(source, relative);
     });
+}
+// Map005 plays the singing bass as looping BGM. The Chinese release ships
+// the very same recording in ME/SE; the English release also has the BGM.
+// Animation 998 uses the earlier spelling of the packaged munch effect.
+for (const [requested, source] of [
+    ['audio/bgm/xx_fish_song.ogg', 'audio/me/xx_fish_song.ogg'],
+    ['audio/se/[SE]munch.ogg', 'audio/se/SE_munch.ogg']
+]) {
+    if (!files.has(requested) && files.has(source)) stage(path.join(project, source), requested);
 }
 if (process.env.OMORI_ENGLISH_ROOT && !fs.existsSync(englishSource)) {
     throw new Error('Cannot find OMORI_ENGLISH_ROOT: ' + englishSource);

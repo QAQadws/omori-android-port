@@ -18,11 +18,22 @@ exports.transform = function transform(relativePath, source) {
         source = replaceRequired(source, 'PluginManager.setup($plugins);',
             'OmoriAndroid.install($plugins);\nPluginManager.setup($plugins);');
         return replaceRequired(source, 'SceneManager.run(Scene_Boot);',
-            'OmoriAndroid.start();\n    SceneManager.run(Scene_Boot);');
+            'OmoriPersistence.install();\n    OmoriAndroid.start();\n    SceneManager.run(Scene_Boot);');
     }
     if (relativePath === 'js/plugins/GTP_OmoriFixes.js') {
+        source = replaceRequired(source, 'Permanent_Manager.load();',
+            'OmoriPersistence.installCutscenes(Permanent_Manager);\n\tPermanent_Manager.load();');
         // The late-game letter normally appears beside the desktop executable.
-        return replaceRequired(source, 'var deskDir = `${base}`;', 'var deskDir = StorageManager.localFileDirectoryPath();');
+        source = replaceRequired(source, 'var deskDir = `${base}`;', 'var deskDir = StorageManager.localFileDirectoryPath();');
+        // Both name-entry layouts offer slash keys. Keep the letter in one file.
+        return replaceRequired(source, '___for_${$gameActors.actor(8).name()}___.txt',
+            '___for_${$gameActors.actor(8).name().replace(/[\\\\/\\x00-\\x1f]/g, "_")}___.txt');
+    }
+    if (relativePath === 'js/plugins/YIN_OmoriFixes.js') {
+        const save = source.indexOf('Scene_OmoriFile.prototype.saveGame = function() {');
+        if (save < 0) throw new Error('Android port could not locate the save scene');
+        return source.slice(0, save) + replaceRequired(source.slice(save), 'SoundManager.playBuzzer();',
+            'this._waitingWindow.clear();\n    SoundManager.playBuzzer();');
     }
     if (relativePath === 'js/plugins/Omori BASE.js') {
         // Use the stock vendor icon table for browser, Android and touchscreen controllers.

@@ -17,6 +17,8 @@ import android.webkit.ConsoleMessage;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import org.json.JSONException;
@@ -36,7 +38,9 @@ public final class MainActivity extends Activity {
         fullscreen();
         try {
             GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish));
-            client = new GameWebClient(this, files, () -> controllers.resend());
+            client = new GameWebClient(this, files, () -> {
+                if (controllers != null) controllers.resend();
+            }, view -> showRecovery(view, "en".equals(files.gameLanguage())));
             boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             WebView.setWebContentsDebuggingEnabled(debug);
             game = new WebView(this);
@@ -77,6 +81,34 @@ public final class MainActivity extends Activity {
             errorView.setGravity(Gravity.CENTER);
             setContentView(errorView);
         }
+    }
+
+    private void showRecovery(WebView closed, boolean english) {
+        if (closed != game) return;
+        releaseGame();
+        if (isFinishing() || isDestroyed()) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER);
+        panel.setBackgroundColor(Color.BLACK);
+        TextView message = new TextView(this);
+        message.setGravity(Gravity.CENTER);
+        message.setTextColor(Color.WHITE);
+        message.setText(english ? "The game screen closed. You can load your last save from the title."
+                : "游戏画面已关闭。回到标题后可以读取上次的存档。");
+        panel.addView(message);
+        Button restart = new Button(this);
+        restart.setText(english ? "Return to title" : "返回标题");
+        restart.setOnClickListener(view -> recreate());
+        restart.setOnKeyListener((view, code, event) -> {
+            if (code != KeyEvent.KEYCODE_BUTTON_A && code != KeyEvent.KEYCODE_BUTTON_1) return false;
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) view.performClick();
+            return true;
+        });
+        panel.addView(restart, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        setContentView(panel);
+        restart.setFocusableInTouchMode(true);
+        restart.requestFocus();
     }
 
     private void fullscreen() {
@@ -129,15 +161,22 @@ public final class MainActivity extends Activity {
         if (game != null) game.onResume();
     }
 
-    @Override
-    protected void onDestroy() {
-        if (controllers != null) controllers.close();
+    private void releaseGame() {
+        if (controllers != null) {
+            controllers.close();
+            controllers = null;
+        }
         if (game != null) {
-            game.removeJavascriptInterface("OmoriHost");
-            ((ViewGroup)game.getParent()).removeView(game);
+            ViewGroup parent = (ViewGroup) game.getParent();
+            if (parent != null) parent.removeView(game);
             game.destroy();
             game = null;
         }
+    }
+
+    @Override
+    protected void onDestroy() {
+        releaseGame();
         if (client != null) {
             try { client.close(); } catch (IOException error) { Log.w("OmoriGame", "Closing assets", error); }
         }

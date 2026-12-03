@@ -209,6 +209,16 @@ public final class GameFiles {
     }
 
     @JavascriptInterface
+    public synchronized long saveModified(String path) {
+        try {
+            File file = saveFile(normalize(path));
+            return file != null && file.isFile() ? file.lastModified() : 0;
+        } catch (IOException error) {
+            return 0;
+        }
+    }
+
+    @JavascriptInterface
     public synchronized boolean makeSaveDir(String path) {
         try {
             File file = saveFile(normalize(path));

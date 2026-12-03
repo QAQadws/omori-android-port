@@ -10,6 +10,34 @@ const {stageEnglishText, adaptGameLanguage} = require('../port/language-data.cjs
 const project = path.resolve(__dirname, '../..');
 const fixes = 'js/plugins/GTP_OmoriFixes.js';
 
+test('retired event filenames resolve to shipped dialogue for both languages', () => {
+    const yaml = require('../../js/libs/js-yaml-master');
+    const plugin = 'js/plugins/Text_LanguageProcessor_MissingYAMLCrashPrevent.js';
+    const languageGame = fs.readFileSync(path.join(__dirname, '../port/language-game.js'), 'utf8');
+    const manager = {_data: {}, getTextData(file, key, language) { return this._data[language].text[file][key]; }};
+    const context = {window: {}, LanguageManager: manager};
+    vm.runInNewContext(languageGame, context);
+    context.OmoriLanguageGame = context.window.OmoriLanguageGame;
+    vm.runInNewContext(adaptGameLanguage(plugin, fs.readFileSync(path.join(project, plugin), 'utf8')), context);
+    for (const language of ['sc', 'en']) {
+        const names = ['XX_GENERAL', 'dreamworld_npc_dialogue_forgottenpier', 'dreamworld_npc_dialogue_pinwheel'];
+        const tables = Object.fromEntries(names.map(file => [file, yaml.safeLoad(
+            fs.readFileSync(path.join(project, 'languages', language, file + '.yaml'), 'utf8'))]));
+        manager._data[language] = {text: tables};
+        manager._language = language;
+        assert.equal(manager.getTextData('GENERAL', 'message_1'), tables.XX_GENERAL.message_1);
+        assert.equal(manager.getTextData('dreamworld_npc_dialogue_forgottenpierghostparty', 'message_1'),
+            tables.dreamworld_npc_dialogue_forgottenpier.message_1);
+        for (let id = 0; id < 20; id++) {
+            const msg = manager.getTextData('[XX]WISE_ROCK', 'message_' + id);
+            assert.ok(msg.text && !msg.text.includes("doesn't exist"));
+        }
+        assert.match(manager.getTextData('absent', 'message_1').text, /absent/);
+        assert.match(manager.getTextData('XX_GENERAL', 'absent').text, /absent/);
+    }
+    assert.equal(context.data, undefined);
+});
+
 test('English packaging preserves dialogue and supplies all menu fields used by the Chinese edition', () => {
     const tables = {};
     stageEnglishText(project, (name, data) => {

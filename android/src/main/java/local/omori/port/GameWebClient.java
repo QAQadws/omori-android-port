@@ -6,6 +6,7 @@ import android.net.Uri;
 import android.util.Log;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
@@ -17,6 +18,7 @@ import java.io.InputStream;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -26,17 +28,27 @@ final class GameWebClient extends WebViewClient implements Closeable {
     private final AssetManager assets;
     private final ZipFile apk;
     private final Runnable onGameLoaded;
+    private final Consumer<WebView> onGameClosed;
 
-    GameWebClient(Context context, GameFiles files, Runnable onGameLoaded) throws IOException {
+    GameWebClient(Context context, GameFiles files, Runnable onGameLoaded,
+            Consumer<WebView> onGameClosed) throws IOException {
         this.files = files;
         this.assets = context.getAssets();
         this.apk = new ZipFile(context.getApplicationInfo().sourceDir);
         this.onGameLoaded = onGameLoaded;
+        this.onGameClosed = onGameClosed;
     }
 
     @Override
     public void onPageFinished(WebView view, String url) {
         if (ENTRY.equals(url)) onGameLoaded.run();
+    }
+
+    @Override
+    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+        Log.w("OmoriGame", detail.didCrash() ? "Game renderer crashed" : "System released game renderer");
+        onGameClosed.accept(view);
+        return true;
     }
 
     private static boolean local(Uri uri) {

@@ -16,14 +16,23 @@
     let focused = true;
     const contacts = new Map();
     const latched = new Set();
+    const retryTouches = new Set();
     // Right stick click first. Keep the D-pad for navigation and Guide for Android.
     const shortcutCandidates = [11, 10, 9, 7, 6, 8, 4, 5, 3, 2, 1, 0];
     const unusedActions = new Set(['SIX6', 'SEVEN7', 'NINE9', 'TEN10', 'ELEVEN11', 'SIXTEEN16']);
     const releasedButton = {pressed: false};
+    const pressedButton = {pressed: true};
     let held = new Set();
     let installed = false;
 
     function action(index) { return Input.gamepadMapper && Input.gamepadMapper[index]; }
+
+    function retryLoad(index) {
+        // MV stops its input polling when a resource load fails.
+        if (!window.Input || action(index) !== 'ok' || !window.ResourceHandler || !ResourceHandler.exists()) return false;
+        ResourceHandler.retry();
+        return true;
+    }
 
     function visibilityButton() {
         for (const index of shortcutCandidates) {
@@ -43,13 +52,26 @@
             pad = makeController(index, label);
             pad.mask = 0;
             pad.pendingPresses = 0;
+            pad.retryMask = 0;
             nativePads.set(deviceId, pad);
         }
-        // Android can deliver both halves of a tap before MV advances one frame.
-        pad.pendingPresses |= mask & ~pad.mask;
+        // Android batches stick history as well as keys between MV frames.
+        if (leftY < -0.5) mask |= 1 << 12;
+        if (leftY > 0.5) mask |= 1 << 13;
+        if (leftX < -0.5) mask |= 1 << 14;
+        if (leftX > 0.5) mask |= 1 << 15;
+        const pressed = mask & ~pad.mask;
+        pad.retryMask &= mask;
+        if (pressed && window.ResourceHandler && ResourceHandler.exists()) {
+            for (let i = 0; i < pad.buttons.length; i++) {
+                if ((pressed & (1 << i)) && retryLoad(i)) pad.retryMask |= 1 << i;
+            }
+        }
+        pad.pendingPresses |= pressed & ~pad.retryMask;
         pad.mask = mask;
-        pad.axes[0] = leftX;
-        pad.axes[1] = leftY;
+        // Keep the sampled axes neutral when a remapped stick direction consumed Retry.
+        pad.axes[0] = pad.retryMask & ((1 << 14) | (1 << 15)) ? 0 : leftX;
+        pad.axes[1] = pad.retryMask & ((1 << 12) | (1 << 13)) ? 0 : leftY;
     }
 
     function removeNativePad(deviceId) {
@@ -64,19 +86,35 @@
         for (const id of nativePads.keys()) removeNativePad(id);
     }
 
+    function addBrowserPads(pads) {
+        // Activity dispatch already captures every Android controller. WebView can
+        // also publish the same HID a frame later with an unrelated index and name.
+        if (window.OmoriHost || !focused || !navigator.getGamepads) return;
+        let devices;
+        try { devices = navigator.getGamepads(); }
+        catch (error) { return; } // A frame's permissions policy can disable this API.
+        if (!devices) return;
+        for (let slot = 0; slot < devices.length; slot++) {
+            const pad = devices[slot];
+            if (!pad || pad.connected === false) continue;
+            const index = slot * 2 + 1;
+            const buttons = Array.from(pad.buttons || [], button => {
+                if (button && typeof button.pressed === 'boolean') return button;
+                const value = typeof button === 'number' ? button : button && button.value;
+                return value > 0.5 ? pressedButton : releasedButton;
+            });
+            pads[index] = {index, id: String(pad.id || 'Browser controller ' + slot), mapping: pad.mapping,
+                connected: true, buttons, axes: pad.axes || [0, 0]};
+        }
+    }
+
     function sampleGamepads() {
         const pads = [virtual];
-        const browserPads = navigator.getGamepads && navigator.getGamepads() || [];
-        for (const pad of browserPads) {
-            if (!pad || !pad.connected) continue;
-            const index = pad.index * 2 + 1;
-            pads[index] = {index, id: pad.id, mapping: pad.mapping, connected: true,
-                buttons: pad.buttons, axes: pad.axes};
-        }
+        addBrowserPads(pads);
         for (const pad of nativePads.values()) {
             pad.framePresses = pad.pendingPresses;
             pad.pendingPresses = 0;
-            const mask = pad.mask | pad.framePresses;
+            const mask = (pad.mask | pad.framePresses) & ~pad.retryMask;
             pad.buttons.forEach((button, i) => { button.pressed = (mask & (1 << i)) !== 0; });
             pads[pad.index] = pad;
         }
@@ -84,9 +122,9 @@
     }
 
     function tap(index) {
+        if (retryLoad(index)) return false;
         latched.add(index);
-        // The engine stops polling while a resource load error is on screen.
-        if (action(index) === 'ok' && window.ResourceHandler && ResourceHandler.exists()) ResourceHandler.retry();
+        return true;
     }
 
     function setButtons(pointer, indices) {
@@ -94,7 +132,8 @@
         else contacts.delete(pointer);
         const next = new Set();
         for (const buttons of contacts.values()) for (const index of buttons) next.add(index);
-        for (const index of next) if (!held.has(index)) tap(index);
+        for (const index of retryTouches) if (!next.has(index)) retryTouches.delete(index);
+        for (const index of next) if (!held.has(index) && !tap(index)) retryTouches.add(index);
         held = next;
     }
 
@@ -102,6 +141,7 @@
         contacts.clear();
         held.clear();
         latched.clear();
+        retryTouches.clear();
         for (const button of virtual.buttons) button.pressed = false;
     }
 
@@ -118,7 +158,7 @@
             shortcutHolds.delete(index);
             delete activePads[index];
         });
-        window.addEventListener('blur', () => { focused = false; clearNativePads(); });
+        window.addEventListener('blur', () => { focused = false; clearNativePads(); clear(); });
         window.addEventListener('focus', () => { resuming = !focused; focused = true; });
         const mapped = new Set();
         const padActions = new Set();
@@ -134,7 +174,7 @@
         Input._pollGamepads = function () {
             const pads = sampleGamepads();
             this._gamepadStates.forEach((state, i) => {
-                if (!pads[i] || activePads[i]?.id !== pads[i].id) {
+                if (!pads[i] || !activePads[i] || activePads[i].id !== pads[i].id) {
                     delete this._gamepadStates[i];
                     if (this._lastGamepad === i) this._lastGamepad = virtual.index;
                 }
@@ -146,7 +186,8 @@
             lastShortcut = shortcut;
             resuming = false;
             for (const i of shortcutHolds.keys()) {
-                if (!pads[i]?.connected || !pads[i].buttons[shortcut]?.pressed) shortcutHolds.delete(i);
+                const button = pads[i] && pads[i].buttons[shortcut];
+                if (!button || !button.pressed) shortcutHolds.delete(i);
             }
 
             // OMORI's reader applies the axis threshold and records raw buttons and
@@ -158,7 +199,13 @@
                 let toggle = false;
                 for (const pad of pads) {
                     if (!pad || pad === virtual) continue;
-                    if (!pad.buttons[shortcut]?.pressed) {
+                    const previous = this._gamepadStates[pad.index];
+                    if (pad.framePresses && previous) {
+                        previous.forEach((down, i) => {
+                            if (down && (pad.framePresses & (1 << i))) this._previousState[action(i)] = false;
+                        });
+                    }
+                    if (!pad.buttons[shortcut] || !pad.buttons[shortcut].pressed) {
                         this._updateGamepadState(pad);
                         continue;
                     }
@@ -174,7 +221,10 @@
                     this._updateGamepadState({index: pad.index, axes: pad.axes, buttons});
                 }
                 if (toggle) OmoriControls.toggleVisibility();
-                virtual.buttons.forEach((b, i) => { b.pressed = i !== shortcut && (held.has(i) || latched.has(i)); });
+                virtual.buttons.forEach((b, i) => {
+                    if (b.pressed && latched.has(i)) this._previousState[action(i)] = false;
+                    b.pressed = i !== shortcut && !retryTouches.has(i) && (held.has(i) || latched.has(i));
+                });
                 latched.clear();
                 this._updateGamepadState(virtual);
             } finally {
@@ -209,11 +259,48 @@
         };
     }
 
+    // The title constructs the controls window on boot, even before New Game.
+    // Its stock lookup requires an accessible key for every gameplay action.
+    function completeBindings(saved, defaults, actions, gamepad) {
+        if (!saved || typeof saved !== 'object') return Object.assign({}, defaults);
+        const defaultKeys = Object.keys(defaults);
+        const accessible = Object.keys(saved).filter(key => gamepad ? defaultKeys.includes(key)
+            : /^(0|[1-9]\d*)$/.test(key) && Number(key) <= 255);
+        const reserved = new Set();
+        const missing = [];
+        for (const name of actions) {
+            const key = accessible.find(key => saved[key] === name);
+            if (key !== undefined) reserved.add(key);
+            else missing.push(defaultKeys.find(key => defaults[key] === name));
+        }
+        if (!missing.length) return saved;
+        const result = Object.assign({}, saved);
+        for (const key of missing) {
+            if (!reserved.has(key)) {
+                result[key] = defaults[key];
+                reserved.add(key);
+            }
+        }
+        for (const key of missing) {
+            if (result[key] === defaults[key]) continue;
+            const free = defaultKeys.filter(key => !reserved.has(key));
+            const slot = free.find(key => !result[key] || unusedActions.has(result[key])) || free[0];
+            result[slot] = defaults[key];
+            reserved.add(slot);
+        }
+        return result;
+    }
+
     function installHints() {
         ConfigManager.gamepadTips = true;
+        const buttons = Object.assign({}, Input.gamepadMapper);
+        const keys = Object.assign({}, Input.keyMapper);
+        const actions = Object.keys(buttons).map(key => buttons[key]).filter(name => !unusedActions.has(name));
         const apply = ConfigManager.applyData;
         ConfigManager.applyData = function (config) {
             apply.call(this, config);
+            Input.gamepadMapper = completeBindings(Input.gamepadMapper, buttons, actions, true);
+            Input.keyMapper = completeBindings(Input.keyMapper, keys, actions, false);
             // Earlier APKs always saved the desktop default. Once the Android
             // profile is saved, honour the player's choice, including keyboard.
             if (config.androidGamepadProfile !== 1) this.gamepadTips = true;
@@ -241,26 +328,48 @@
         const controls = Window_OmoMenuOptionsControls.prototype;
         controls.hasGamePad = function () { return true; };
         let capture;
-        function showExtraButtons(target) {
+        let openingButtons;
+        function setCapture(target, buttons) {
             capture = target;
-            if (window.OmoriControls) OmoriControls.setRemapping(!!target);
+            openingButtons = buttons;
+            if (window.OmoriControls) OmoriControls.setRemapping(!!target && target.index() % 2 === 1);
         }
         const confirm = controls.onCommandOk;
         controls.onCommandOk = function () {
+            // Stock onCommandOk clears Input, including the raw states.
+            const opening = Input._gamepadStates.map(state => state.slice());
             confirm.call(this);
-            if (this._waitingForInput && this.index() % 2 === 1) showExtraButtons(this);
+            if (this._waitingForInput) {
+                setCapture(this, opening);
+                this._gamePadInputDelay = 0;
+            }
         };
         const replace = controls.updateInputReplacement;
         controls.updateInputReplacement = function () {
-            replace.call(this);
-            if (capture === this && !this._waitingForInput) showExtraButtons(null);
+            if (capture !== this) return replace.call(this);
+            // A held confirm or direction at entry must be released before it
+            // can be rebound. Other buttons can be selected immediately.
+            const raw = Input._gamepadStates;
+            const candidates = raw.map((state, slot) => state.map((down, i) => {
+                if (!openingButtons[slot] || !openingButtons[slot][i]) return down;
+                openingButtons[slot][i] = down;
+                return false;
+            }));
+            Input._gamepadStates = candidates;
+            try {
+                replace.call(this);
+            } finally {
+                // Stock clears and re-polls input after a successful binding.
+                if (Input._gamepadStates === candidates) Input._gamepadStates = raw;
+            }
+            if (!this._waitingForInput) setCapture(null);
         };
         window.addEventListener('omori-back', () => {
             if (capture) {
                 capture.activate();
                 capture._waitingForInput = false;
                 capture._keyPromptWindow.close();
-                showExtraButtons(null);
+                setCapture(null);
                 return;
             }
             const cancel = Object.keys(Input.gamepadMapper).find(i => action(i) === 'escape');

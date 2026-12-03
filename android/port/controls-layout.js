@@ -7,7 +7,8 @@
     const groupIds = ['dpad', 'facepad'];
     const firstSize = 75, lastSize = 150, sizeStep = 5;
     const defaults = () => ({opacity: 65, sizes: {dpad: 100, facepad: 100}, positions: {}});
-    const copy = layout => ({opacity: layout.opacity, sizes: {...layout.sizes}, positions: {...layout.positions}});
+    const copy = layout => ({opacity: layout.opacity, sizes: Object.assign({}, layout.sizes),
+        positions: Object.assign({}, layout.positions)});
 
     function load(targets, legacyFace) {
         const layout = defaults();
@@ -16,12 +17,12 @@
             if (!data) return layout;
             if (Number.isFinite(data.opacity)) layout.opacity = clamp(Math.round(data.opacity), 0, 100);
             for (const id of groupIds) {
-                const size = data.sizes?.[id];
+                const size = data.sizes && data.sizes[id];
                 if (Number.isFinite(size)) layout.sizes[id] = clamp(Math.round(size / sizeStep) * sizeStep, firstSize, lastSize);
             }
             // Earlier layouts allowed each face button to be placed separately.
             for (const id of [...targets.keys(), 'button-0', 'button-1', 'button-2', 'button-3']) {
-                const p = data.positions?.[id];
+                const p = data.positions && data.positions[id];
                 if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) {
                     const point = {x: clamp(p.x, 0, 1), y: clamp(p.y, 0, 1)};
                     if (targets.has(id)) layout.positions[id] = point;
@@ -29,7 +30,7 @@
                 }
             }
             if (layout.positions.facepad) legacyFace.clear();
-        } catch { /* Storage may be unavailable or contain an older layout. */ }
+        } catch (error) { /* Storage may be unavailable or contain an older layout. */ }
         return layout;
     }
 
@@ -80,7 +81,7 @@
         // WebView may omit or delay the compatibility click after a touch.
         // Keep normal keyboard and accessibility activation as a separate path.
         button.addEventListener('click', event => {
-            if (event.detail === 0 && !event.pointerType && !event.sourceCapabilities?.firesTouchEvents) action();
+            if (event.detail === 0 && !event.pointerType && !(event.sourceCapabilities && event.sourceCapabilities.firesTouchEvents)) action();
         });
     }
 
@@ -118,7 +119,7 @@
         const spacers = new Map();
 
         function labels() {
-            const locale = window.LanguageManager?._language || navigator.language;
+            const locale = (window.LanguageManager && LanguageManager._language) || navigator.language;
             const zh = /^(sc|ch|zh)/i.test(locale);
             const name = zh ? '调整触控布局' : 'Edit touch layout';
             settings.title = name;
@@ -144,6 +145,7 @@
 
         function applyOpacity() {
             root.style.setProperty('--control-opacity', String(current.opacity / 100));
+            root.style.setProperty('--edit-opacity', String(Math.max(.2, current.opacity / 100)));
             showPercent(opacity, current.opacity);
         }
 
@@ -270,7 +272,7 @@
             releaseDrag();
             if (save) {
                 saved = current;
-                try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch {}
+                try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch (error) {}
             }
             current = saved;
             editing = false;
@@ -325,7 +327,7 @@
         }, true);
         for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
             root.addEventListener(type, event => {
-                if (moving?.pointer === event.pointerId) {
+                if (moving && moving.pointer === event.pointerId) {
                     event.stopPropagation();
                     releaseDrag();
                 }

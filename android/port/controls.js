@@ -56,18 +56,22 @@
         OmoriGamepad.clear();
     }
 
+    function isEditing() {
+        return Boolean(layout && layout.isEditing());
+    }
+
     function toggleVisibility() {
-        if (layout?.isEditing()) return;
+        if (isEditing()) return;
         collapsed = !collapsed;
         if (collapsed) clearContacts();
         controls.classList.toggle('is-collapsed', collapsed);
         refreshMapping();
-        try { localStorage.setItem('omori.touchControlsHidden', String(collapsed)); } catch {}
+        try { localStorage.setItem('omori.touchControlsHidden', String(collapsed)); } catch (error) {}
     }
 
     function isNonPointerClick(event) {
         // WebView can send a zero-detail click after a touch already handled by pointerdown.
-        return event.detail === 0 && !event.pointerType && !event.sourceCapabilities?.firesTouchEvents;
+        return event.detail === 0 && !event.pointerType && !(event.sourceCapabilities && event.sourceCapabilities.firesTouchEvents);
     }
 
     function makeVisibilityToggle() {
@@ -107,7 +111,7 @@
         }
         button.appendChild(cap);
         button.addEventListener('click', event => {
-            if (!layout?.isEditing() && isNonPointerClick(event)) OmoriGamepad.tap(index);
+            if (!isEditing() && isNonPointerClick(event)) OmoriGamepad.tap(index);
         });
         group.appendChild(button);
         buttons.set(index, button);
@@ -142,7 +146,7 @@
             return directional ? directions(event) : buttonAt(event.clientX, event.clientY);
         }
         group.addEventListener('pointerdown', event => {
-            if (event.button !== 0 || layout?.isEditing()) return;
+            if (event.button !== 0 || isEditing()) return;
             const pressed = hit(event);
             if (!pressed.length && !directional) return;
             event.preventDefault();
@@ -158,7 +162,8 @@
         });
         for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
             group.addEventListener(type, event => {
-                if (contacts.get(event.pointerId)?.group !== group) return;
+                const contact = contacts.get(event.pointerId);
+                if (!contact || contact.group !== group) return;
                 contacts.delete(event.pointerId);
                 updateButtons(event.pointerId, []);
             });
@@ -169,7 +174,7 @@
     function install() {
         controls = document.createElement('div');
         controls.id = 'omori-controls';
-        try { collapsed = localStorage.getItem('omori.touchControlsHidden') === 'true'; } catch {}
+        try { collapsed = localStorage.getItem('omori.touchControlsHidden') === 'true'; } catch (error) {}
         controls.classList.toggle('is-collapsed', collapsed);
         document.body.appendChild(controls);
         leftPad = makeGroup(controls, 'direction-pad', [12, 14, 15, 13], 'dpad');
@@ -211,8 +216,8 @@
 
     window.OmoriControls = {
         refreshMapping, toggleVisibility,
-        isEditing() { return !!layout?.isEditing(); },
-        cancelEdit() { if (layout?.isEditing()) layout.cancel(); },
+        isEditing,
+        cancelEdit() { if (isEditing()) layout.cancel(); },
         setRemapping(active) {
             remapping = active;
             refreshMapping();

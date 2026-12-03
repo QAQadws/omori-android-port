@@ -15,6 +15,8 @@ const base = transform(baseFile, read(baseFile));
 const fixes = read('js/plugins/GTP_OmoriFixes.js');
 const optionsFile = 'js/plugins/Omori Main Menu - Scene Options.js';
 const options = transform(optionsFile, read(optionsFile));
+const qte = read('js/plugins/Omori Map QTE.js');
+const battle = read('js/plugins/Omori Battle System.js');
 const bridge = read('android/port/gamepad.js');
 
 // Load the game's own poller, mappers, prompt selection and options menu.
@@ -41,7 +43,7 @@ function game() {
     });
     vm.runInContext([
         'var window = this; function Bitmap() {} function Sprite_InputButton() {}',
-        'function Window_OmoMenuOptionsControls() {}',
+        'function Window_OmoMenuOptionsControls() {} function Window_OmoriMapQTESmash() {} function Window_BattleLog() {}',
         'Array.prototype.contains = Array.prototype.includes; String.prototype.contains = String.prototype.includes;',
         'var _TDS_ = {OmoriBASE:{ConfigManager_applyData() {}, ConfigManager_makeData() { return {}; }}};',
         'var Yanfly = {Param:{}, updateResolution() {}, moveToCenter() {}}; var $gameSwitches = null;',
@@ -50,7 +52,9 @@ function game() {
         ...['ConfigManager.applyData', 'ConfigManager.makeData', 'ConfigManager.setDefaultKeyboardKeyMap',
             'ConfigManager.setDefaultGamepadKeyMap', 'Bitmap.prototype.determineVendorRect',
             'Input.inputKeyCode'].map(name => method(base, name)),
-        ...['onCommandOk', 'updateInputReplacement'].map(name =>
+        method(qte, 'Window_OmoriMapQTESmash.prototype.isSmashTriggered'),
+        method(battle, 'Window_BattleLog.prototype.updateInputWait'),
+        ...['onCommandOk', 'updateInputReplacement', 'makeOptionsList'].map(name =>
             method(options, 'Window_OmoMenuOptionsControls.prototype.' + name)),
         'Sprite_InputButton.prototype.setupInput = function(input,type = this._inputType) { this.type = type; };',
         'ConfigManager.setDefaultKeyboardKeyMap(); ConfigManager.setDefaultGamepadKeyMap();',
@@ -234,6 +238,141 @@ test('Android button taps can rebind gameplay in the raw gamepad settings window
     assert.equal(menu._waitingForInput, false);
     assert.equal(pad.action(2), 'ok');
     assert.equal(pad.action(0), 'shift');
+});
+
+test('one Android device reported by both WebView and Activity toggles the overlay only once', () => {
+    const ctx = game();
+    ctx.OmoriHost = {};
+    const duplicate = physical('Wireless Controller');
+    ctx.pads.push(duplicate);
+    duplicate.buttons[11].pressed = true;
+    ctx.Input.update();
+    ctx.OmoriGamepad.updateNativePad(2, 'Wireless Controller (Vendor: 054c Product: 09cc)', 1 << 11, 0, 0);
+    ctx.Input.update();
+    assert.equal(ctx.OmoriControls.visible, false);
+    assert.equal(ctx.OmoriGamepad.getGamepads().filter(Boolean).length, 2);
+});
+
+test('an incomplete desktop profile opens the stock controls window and keeps valid custom keys', () => {
+    const ctx = game();
+    const actions = ['up','down','left','right','ok','escape','shift','tag','tab','pageup','pagedown'];
+    ctx.LanguageManager = {
+        getPluginText: () => ({inputNames: Object.fromEntries(actions.map(a => [a,a]))}),
+        getInputName: (_, key) => String(key)
+    };
+    const menu = new ctx.Window_OmoMenuOptionsControls();
+    // A desktop-only extra button is the sole confirm and Page Up is missing.
+    ctx.ConfigManager.applyData({gamepadInputMap: {1:'shift',2:'escape',30:'ok'},
+        keyboardInputMap: {75:'ok',27:'escape',37:'left'}});
+    assert.doesNotThrow(() => menu.makeOptionsList());
+    for (const action of actions) {
+        assert.ok(menu._optionsList.some(e => e.gamepad && e.map === action && e.key >= 0 && e.key <= 16), action);
+    }
+    assert.equal(ctx.Input.gamepadMapper[1], 'shift');
+    assert.equal(ctx.Input.gamepadMapper[2], 'escape');
+    assert.equal(ctx.Input.keyMapper[75], 'ok');
+    assert.equal(ctx.Input.keyMapper[27], 'escape');
+    const repaired = ctx.ConfigManager.makeData();
+    ctx.ConfigManager.applyData(JSON.parse(JSON.stringify(repaired)));
+    assert.equal(JSON.stringify(ctx.ConfigManager.makeData().gamepadInputMap), JSON.stringify(repaired.gamepadInputMap));
+    ctx.ConfigManager.applyData({gamepadInputMap:null, keyboardInputMap:{}});
+    assert.doesNotThrow(() => menu.makeOptionsList());
+});
+
+test('a remapped browser pad with numeric buttons and no axes operates the stock QTE and battle prompt', () => {
+    const ctx = game();
+    ctx.Input.gamepadMapper[0] = 'shift';
+    ctx.Input.gamepadMapper[2] = 'ok';
+    ctx.pads.push({buttons:[0, null, 1]});
+    const qte = new ctx.Window_OmoriMapQTESmash();
+    const log = new ctx.Window_BattleLog();
+    log._waitingForInput = true;
+    ctx.Input.update();
+    assert.equal(qte.isSmashTriggered(), true);
+    assert.equal(log.updateInputWait(), false);
+    // Embedded browser policies can disable navigator.getGamepads even when it exists.
+    ctx.navigator.getGamepads = () => { throw Error('Gamepad access denied'); };
+    ctx.Input.update();
+    ctx.OmoriGamepad.tap(2);
+    ctx.Input.update();
+    assert.equal(qte.isSmashTriggered(), true);
+});
+
+test('native stick flicks and fast consecutive hardware or screen taps reach the stock input triggers', () => {
+    const {Input, OmoriGamepad: pad} = game();
+    const send = (mask, x = 0) => pad.updateNativePad(1, 'Test', mask, x, 0);
+    send(0, -1);
+    send(0);
+    Input.update();
+    assert.equal(Input.dir4, 4);
+    Input.update();
+    assert.equal(Input.dir4, 0);
+    send(1);
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), true);
+    send(0);
+    send(1);
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), true);
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), false);
+    send(0);
+    pad.setButtons(71, [2]);
+    Input.update();
+    pad.setButtons(71, []);
+    pad.setButtons(72, [2]);
+    Input.update();
+    assert.equal(Input.isTriggered('shift'), true);
+});
+
+test('the remapped physical or touch confirm retries a stopped resource load without confirming the next scene', () => {
+    for (const native of [true, false]) {
+        const {Input, ResourceHandler, OmoriGamepad: pad} = game();
+        Input.gamepadMapper[0] = 'shift';
+        Input.gamepadMapper[2] = 'ok';
+        let retries = 0;
+        ResourceHandler.exists = () => retries === 0;
+        ResourceHandler.retry = () => retries++;
+        const send = down => native ? pad.updateNativePad(7, 'Pad', down ? 4 : 0, 0, 0)
+            : pad.setButtons(1, down ? [2] : []);
+        send(true);
+        assert.equal(retries, 1); // No Input.update while SceneManager is stopped.
+        Input.update();
+        assert.equal(Input.isPressed('ok'), false);
+        send(false);
+        send(true);
+        Input.update();
+        assert.equal(Input.isTriggered('ok'), true);
+    }
+});
+
+test('holding the button that opened remapping cannot bind it, and Android Back leaves either column', () => {
+    const {Input, Window_OmoMenuOptionsControls, OmoriGamepad: pad, events} = game();
+    let column = 1;
+    const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+        index: () => column, _optionsList: [{key: 90}, {key: 2}], _keyPromptWindow: {open() {}, close() {}},
+        makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+    });
+    pad.updateNativePad(4, 'Pad', 1, 0, 0);
+    Input.update();
+    menu.onCommandOk();
+    for (let frame = 0; frame < 45; frame++) { Input.update(); menu.updateInputReplacement(); }
+    assert.equal(menu._waitingForInput, true);
+    pad.updateNativePad(4, 'Pad', 0, 0, 0);
+    Input.update();
+    menu.updateInputReplacement();
+    pad.updateNativePad(4, 'Pad', 2, 0, 0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, false);
+    assert.equal(pad.action(1), 'shift');
+    pad.updateNativePad(4, 'Pad', 0, 0, 0);
+    Input.update();
+    column = 0;
+    menu.onCommandOk();
+    assert.equal(menu._waitingForInput, true);
+    events['omori-back']();
+    assert.equal(menu._waitingForInput, false);
 });
 
 test('overlapping fingers and held directions retain stock diagonals and repeat', () => {

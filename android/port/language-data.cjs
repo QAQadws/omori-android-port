@@ -87,8 +87,19 @@ function adaptGameLanguage(relativePath, source) {
     const select = (en, sc) => '(' + english + ' ? ' + en + ' : ' + sc + ')';
     // Latin word wrapping consumes the breaking space. Chinese wrapping must
     // keep the next glyph. Both occur in English mode when a string falls back.
-    const char = 'textState?.text?.[textState.index]';
+    const char = 'textState && textState.text && textState.text[textState.index]';
     const changes = {
+        'js/plugins/Text_LanguageProcessor_MissingYAMLCrashPrevent.js': [
+            ['if (!this._data[language].text[file][name])', [
+                'const tables = (this._data[language] || {}).text || {};',
+                'if (!tables[file]) {',
+                '    const legacy = OmoriLanguageGame.legacyMessage(tables, file, name);',
+                '    if (legacy) return legacy;',
+                '}',
+                'if (!tables[file] || !tables[file][name])'
+            ].join('\n            ')],
+            ['return data = {', 'return {']
+        ],
         'js/plugins/Omori Title Screen.js': [
             ['Math.ceil(Graphics.boxWidth / 4)', 'Math.ceil(Graphics.boxWidth / ' + select(2.8, 4) + ')'],
             ['(156 * textList.length)) / 1.4', '(156 * textList.length)) / ' + select(1.8, 1.4)]
@@ -113,7 +124,7 @@ function adaptGameLanguage(relativePath, source) {
             ['Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return -2;', 'Window_ChoiceList.prototype.customCursorRectTextYOffset = function() { return ' + select(-5, -2) + ';']
         ],
         'js/plugins/GTP_OmoriFixes.js': [
-            ['Window_Base.prototype.isEasternLocale = function() {', 'Window_Base.prototype.isEasternLocale = function(text = this._item?.description) {'],
+            ['Window_Base.prototype.isEasternLocale = function() {', 'Window_Base.prototype.isEasternLocale = function(text = this._item && this._item.description) {'],
             ['return !!$._enable_2byte_linebreak', 'return LanguageManager._language === "sc" || /[\\u2e80-\\u9fff\\uf900-\\ufaff\\uff00-\\uffef]/u.test(text || "")'],
             ['if(!this.isEasternLocale()) {return _old_window_base_checkWordWrap', 'if(!this.isEasternLocale(' + char + ')) {return _old_window_base_checkWordWrap'],
             ['if (!this._letterEffectsActive) textState.index -= 1;', 'if (!this._letterEffectsActive && this.isEasternLocale(' + char + ')) textState.index -= 1;'],

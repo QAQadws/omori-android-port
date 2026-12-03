@@ -14,14 +14,14 @@
             if (next === language || switching) return true;
             try {
                 // The title options normally persist volume and bindings on leaving the menu.
-                ConfigManager.save();
+                if (ConfigManager.save() === false) return false;
                 if (!host.saveGameLanguage(next)) return false;
             } catch (error) {
                 console.error('Cannot save language settings', error);
                 return false;
             }
             switching = true;
-            try { sessionStorage.setItem(reloadKey, next); } catch {}
+            try { sessionStorage.setItem(reloadKey, next); } catch (error) {}
             window.location.reload();
             return true;
         }
@@ -68,6 +68,12 @@
         return text;
     }
 
+    async function readAsset(key) {
+        const response = await fetch('/' + key.split('/').map(encodeURIComponent).join('/'));
+        if (!response.ok) throw new Error('Cannot load ' + key + ' (' + response.status + ')');
+        return response.text();
+    }
+
     const fs = {
         existsSync(file) { return host.exists(normalize(file)); },
         readdirSync(directory) {
@@ -87,11 +93,11 @@
             // Database/map loads should not block the game loop on the Java bridge.
             const result = key.startsWith('save/')
                 ? Promise.resolve().then(() => readText(key))
-                : fetch('/' + key.split('/').map(encodeURIComponent).join('/')).then(response => {
-                    if (!response.ok) throw new Error('Cannot load ' + key + ' (' + response.status + ')');
-                    return response.text();
-                });
-            result.then(text => callback(null, text), error => callback(error));
+                : readAsset(key);
+            // MV listens for window errors. A desktop callback that throws inside
+            // a Promise would otherwise leave the scene waiting indefinitely.
+            result.then(text => callback(null, text), error => callback(error))
+                .catch(error => SceneManager.catchException(error));
         },
         mkdirSync(directory) {
             if (!host.makeSaveDir(normalize(directory))) throw new Error('Cannot create save directory: ' + directory);
@@ -106,6 +112,96 @@
             if (!host.removeSave(normalize(file))) throw new Error('Cannot remove save file: ' + file);
         }
     };
+
+    function installSaveHandling() {
+        DataManager.saveGame = function (id) {
+            const file = normalize(StorageManager.localFilePath(id));
+            const backup = file + '.bak';
+            const existing = fs.existsSync(file);
+            const previousId = this._lastAccessedId;
+            if (existing) {
+                try {
+                    // Keep the exact previous bytes, including saves from older versions.
+                    fs.writeFileSync(backup, fs.readFileSync(file));
+                } catch (error) {
+                    console.error(error);
+                    return false;
+                }
+            }
+            try {
+                return this.saveGameWithoutRescue(id);
+            } catch (error) {
+                console.error(error);
+                this._lastAccessedId = previousId;
+                // Each native write is atomic. A metadata failure after writing
+                // the slot needs a rollback that also works when storage is full.
+                if (existing) {
+                    if (!host.renameSave(backup, file)) console.error('Could not restore ' + backup);
+                } else if (fs.existsSync(file) && !host.removeSave(file)) {
+                    console.error('Could not roll back ' + file);
+                }
+                return false;
+            }
+        };
+    }
+
+    function installMapLoading() {
+        let generation = 0;
+        async function loadTiled(mapId) {
+            const key = 'maps/map' + mapId + '.json';
+            // Event-only maps in the project use MV's original tile data.
+            if (!host.exists(key)) return null;
+            const tiled = JSON.parse(await readAsset(key));
+            await Promise.all(tiled.tilesets.map(async tileset => {
+                if (tileset.source) {
+                    const source = 'maps/' + tileset.source.split(/[\\/]/).pop();
+                    Object.assign(tileset, JSON.parse(await readAsset(source)));
+                }
+            }));
+            return tiled;
+        }
+        DataManager.loadMapData = function (mapId) {
+            const request = ++generation;
+            this.unloadTiledMapData();
+            this._mapLoader = false;
+            if (mapId <= 0) {
+                this.makeEmptyMap();
+                this._tiledLoaded = true;
+                this._mapLoader = true;
+                Graphics.endLoading();
+                return;
+            }
+            window.$dataMap = null;
+            Graphics.startLoading();
+            const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
+            const manager = this;
+            const run = () => load().catch(error => SceneManager.catchException(error));
+            const retry = ResourceHandler.createLoader(key, run);
+            async function load() {
+                if (request !== generation) return;
+                let data, tiled;
+                try {
+                    [data, tiled] = await Promise.all([readAsset(key).then(JSON.parse), loadTiled(mapId)]);
+                } catch (error) {
+                    if (request === generation) {
+                        console.error(error);
+                        retry();
+                    }
+                    return;
+                }
+                // Slot recovery and transfers can start another map before a
+                // previous tileset arrives. Publish one complete map at a time.
+                if (request !== generation) return;
+                window.$dataMap = data;
+                manager._tempTiledData = tiled;
+                manager.onLoad(data);
+                manager._tiledLoaded = true;
+                manager._mapLoader = true;
+                Graphics.endLoading();
+            }
+            return run();
+        };
+    }
 
     // Two desktop window events drive OMORI's existing audio fade on suspend/restore.
     const gameWindow = {
@@ -150,15 +246,17 @@
     }
 
     function start() {
+        installSaveHandling();
+        installMapLoading();
         OmoriLanguageGame.start();
         OmoriLanguageMenu.install();
         // A language change returns directly to the title after normal engine initialization.
         try {
             if (sessionStorage.getItem(reloadKey) === language) {
-                if (window.Galv?.ASPLASH) Galv.ASPLASH.splashed = true;
+                if (window.Galv && Galv.ASPLASH) Galv.ASPLASH.splashed = true;
                 sessionStorage.removeItem(reloadKey);
             }
-        } catch {}
+        } catch (error) {}
         OmoriGamepad.install();
         AudioManager.audioFileExt = () => '.ogg';
         Game_Interpreter.prototype.videoFileExt = () => '.webm';
@@ -175,7 +273,7 @@
 
         const updateMain = SceneManager.updateMain;
         SceneManager.updateMain = function () {
-            if (!window.OmoriControls?.isEditing()) return updateMain.call(this);
+            if (!window.OmoriControls || !OmoriControls.isEditing()) return updateMain.call(this);
             // Keep button releases current and discard time spent arranging controls.
             this._currentTime = this._getTimeInMsWithoutMobileSafari();
             this.updateInputData();
@@ -183,7 +281,7 @@
         };
         window.addEventListener('resize', () => {
             // MV clears the canvas when resizing it. Redraw the paused scene for the editor.
-            if (window.OmoriControls?.isEditing()) requestAnimationFrame(() => SceneManager.renderScene());
+            if (window.OmoriControls && OmoriControls.isEditing()) requestAnimationFrame(() => SceneManager.renderScene());
         });
     }
 

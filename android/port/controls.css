@@ -12,7 +12,7 @@
     --ink: #e6e5e1;
     --control-opacity: .65;
     position: fixed;
-    inset: 0;
+    top: 0; right: 0; bottom: 0; left: 0;
     z-index: 100;
     pointer-events: none;
     user-select: none;
@@ -40,7 +40,8 @@
 #omori-controls .layout-panel[hidden] { display: none; }
 #omori-controls .cap {
     display: grid;
-    place-items: center;
+    align-items: center;
+    justify-items: center;
     box-sizing: border-box;
     pointer-events: none;
 }
@@ -68,7 +69,8 @@
     width: var(--pad-button);
     height: var(--pad-button);
     display: grid;
-    place-items: center;
+    align-items: center;
+    justify-items: center;
     border-radius: 50%;
 }
 #omori-controls [data-button="12"], #omori-controls [data-button="3"] { left: 50%; top: 0; transform: translateX(-50%); }
@@ -81,7 +83,7 @@
     content: '';
     position: absolute;
     pointer-events: none;
-    inset: var(--cap-inset);
+    top: var(--cap-inset); right: var(--cap-inset); bottom: var(--cap-inset); left: var(--cap-inset);
     --near: calc(34% + var(--stroke));
     --far: calc(66% - var(--stroke));
     --end: calc(100% - var(--stroke));
@@ -108,7 +110,7 @@
 
 #omori-controls .face-pad .cap {
     position: absolute;
-    inset: var(--cap-inset);
+    top: var(--cap-inset); right: var(--cap-inset); bottom: var(--cap-inset); left: var(--cap-inset);
     border: var(--cap-line) solid var(--line);
     border-radius: 50%;
     background: var(--surface);
@@ -150,7 +152,8 @@
     width: 48px;
     height: 48px;
     display: grid;
-    place-items: center;
+    align-items: center;
+    justify-items: center;
 }
 #omori-controls .shoulders button { width: var(--shoulder-width); }
 #omori-controls .shoulders .cap {
@@ -178,7 +181,7 @@
     pointer-events: none;
 }
 #omori-controls .control-tools::before {
-    inset: 10px 4px;
+    top: 10px; right: 4px; bottom: 10px; left: 4px;
     background: #1b1b1b;
     border-radius: 8px;
 }
@@ -198,7 +201,8 @@
 }
 #omori-controls .eye-icon {
     display: grid;
-    place-items: center;
+    align-items: center;
+    justify-items: center;
     width: 12px;
     height: 12px;
     border: 1.25px solid currentColor;
@@ -247,13 +251,14 @@
     position: relative;
     width: 12px;
     height: 7px;
-    border-block: 1px solid currentColor;
+    border-top: 1px solid currentColor;
+    border-bottom: 1px solid currentColor;
 }
 #omori-controls .menu-icon::after {
     content: '';
     position: absolute;
     top: 3px;
-    inset-inline: 0;
+    left: 0; right: 0;
     border-top: 1px solid currentColor;
 }
 #omori-controls button.is-down .cap {
@@ -267,7 +272,8 @@
     box-sizing: border-box;
     width: 14px;
     height: 7px;
-    border-block: 1px solid currentColor;
+    border-top: 1px solid currentColor;
+    border-bottom: 1px solid currentColor;
 }
 #omori-controls .layout-icon::before, #omori-controls .layout-icon::after {
     content: '';
@@ -282,7 +288,8 @@
 
 #omori-controls [data-layout-id].is-positioned {
     position: fixed;
-    inset: auto;
+    right: auto;
+    bottom: auto;
     top: var(--control-y);
     left: var(--control-x);
     transform: none;
@@ -290,8 +297,11 @@
 #omori-controls .layout-spacer { pointer-events: none; }
 #omori-controls .layout-safe-area {
     position: absolute;
-    inset: max(4px, env(safe-area-inset-top)) max(4px, env(safe-area-inset-right))
-        max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    top: 4px; right: 4px; bottom: 4px; left: 4px;
+    top: max(4px, env(safe-area-inset-top));
+    right: max(4px, env(safe-area-inset-right));
+    bottom: max(4px, env(safe-area-inset-bottom));
+    left: max(4px, env(safe-area-inset-left));
     pointer-events: none;
     visibility: hidden;
 }
@@ -299,7 +309,7 @@
 #omori-controls.is-editing .control-tools { visibility: hidden; }
 #omori-controls.is-editing .face-pad { pointer-events: auto; }
 #omori-controls.is-editing [data-layout-id] {
-    opacity: max(.20, var(--control-opacity));
+    opacity: var(--edit-opacity);
     touch-action: none;
     cursor: grab;
 }
@@ -312,7 +322,8 @@
     transform: translateX(-50%);
     z-index: 5;
     box-sizing: border-box;
-    width: min(270px, calc(100% - var(--left) - var(--right)));
+    width: 270px;
+    max-width: calc(100% - var(--left) - var(--right));
     padding: 5px 12px;
     color: var(--ink);
     border: 1px solid var(--line);
@@ -321,7 +332,7 @@
     font: 14px/1.3 Roboto, system-ui, sans-serif;
     pointer-events: auto;
 }
-#omori-controls .layout-panel.is-bottom { top: auto; bottom: max(4px, env(safe-area-inset-bottom)); }
+#omori-controls .layout-panel.is-bottom { top: auto; bottom: 4px; bottom: max(4px, env(safe-area-inset-bottom)); }
 #omori-controls .layout-heading, #omori-controls .layout-actions { display: flex; align-items: center; }
 #omori-controls .layout-hint { flex: 1; margin: 0; font-weight: 550; }
 #omori-controls .layout-panel button { border-radius: 5px; padding: 0 9px; min-height: 40px; }
@@ -330,11 +341,32 @@
     display: grid;
     grid-template-columns: 7.3em minmax(40px, 1fr) 4ch;
     align-items: center;
-    gap: 8px;
+    grid-column-gap: 8px;
     min-height: 36px;
 }
 #omori-controls .layout-range input { width: 100%; height: 34px; margin: 0; accent-color: var(--ink); }
 #omori-controls .layout-range output { text-align: right; font-variant-numeric: tabular-nums; }
-#omori-controls .layout-actions { gap: 5px; justify-content: flex-end; }
+#omori-controls .layout-actions { justify-content: flex-end; }
+#omori-controls .layout-actions button + button { margin-left: 5px; }
 #omori-controls .layout-actions .layout-reset { margin-right: auto; margin-left: -6px; color: #c5c4c1; }
 #omori-controls .layout-actions .layout-done { font-weight: 600; background: var(--ink); color: #171717; }
+
+/* Earlier Android System WebViews support grid and CSS variables but cannot
+   resolve clamp/min/max inside custom properties. Keep the touch targets sized. */
+@supports not (width: clamp(1px, 2px, 3px)) {
+    #omori-controls {
+        --left: 2vw; --right: 2vw; --top: 3vmin; --bottom: 6.5vmin;
+    }
+    #omori-controls .direction-pad, #omori-controls .face-pad {
+        --pad-diameter: calc(35vmin * var(--pad-scale));
+        --pad-button: calc(12vmin * var(--pad-scale));
+        max-width: calc(178px * var(--pad-scale));
+        max-height: calc(178px * var(--pad-scale));
+    }
+    #omori-controls .direction-pad button, #omori-controls .face-pad button {
+        max-width: calc(66px * var(--pad-scale));
+        max-height: calc(66px * var(--pad-scale));
+    }
+    #omori-controls .face-pad .cap { font-size: calc(20px * var(--pad-scale)); }
+    #omori-controls .shoulders { --shoulder-width: 52px; --rail-inset: 0px; }
+}
