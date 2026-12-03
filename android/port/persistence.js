@@ -239,6 +239,12 @@
         manager.goto(Scene_OmoriTitleScreen);
     }
 
+    function failCheckpointMap(scene, error) {
+        if (!scene || !checkpoint || checkpoint.scene !== scene || SceneManager._scene !== scene) return false;
+        abandonCheckpoint(SceneManager, error);
+        return true;
+    }
+
     function restoreFileScene(manager, failed, error) {
         ordinaryLoad = undefined;
         console.warn('Could not finish loading the selected save', error);
@@ -308,17 +314,43 @@
         };
     }
 
+    function checkpointFingerprint() {
+        try {
+            return OmoriHost.saveFingerprint(StorageManager.localFilePath(44));
+        } catch (error) {
+            console.warn('Could not identify the Hangman checkpoint', error);
+            return null;
+        }
+    }
+
+    function tagSaveContents(id, contents) {
+        if (id === 44) {
+            // Two trips through the same event can otherwise produce identical saves.
+            const nonce = window.crypto.getRandomValues(new Uint8Array(16));
+            contents.omoriCheckpointNonce = Array.from(nonce, byte => byte.toString(16).padStart(2, '0')).join('');
+        } else if (id > 0 && id <= DataManager.maxSavefiles()) {
+            const fingerprint = checkpointFingerprint();
+            if (fingerprint) contents.omoriSupersedesCheckpoint = fingerprint;
+        }
+        return contents;
+    }
+
     function hasNewerOrdinarySave() {
-        // If a checkpoint could not be retired, keep later manual progress accessible.
-        const checkpointTime = OmoriHost.saveModified(StorageManager.localFilePath(44));
-        if (checkpointTime <= 0) return false;
+        const fingerprint = checkpointFingerprint();
+        if (!fingerprint) return false;
+        // Only a manual save written while this exact checkpoint was present supersedes it.
+        // Legacy saves without this reference have no trustworthy relative order.
         for (let id = 1; id <= DataManager.maxSavefiles(); id++) {
-            if (OmoriHost.saveModified(StorageManager.localFilePath(id)) <= checkpointTime) continue;
+            if (!StorageManager.exists(id)) continue;
             try {
-                validateSave(JsonEx.parse(StorageManager.load(id)));
+                const json = StorageManager.load(id);
+                if (!json || !json.includes(fingerprint)) continue;
+                const contents = JsonEx.parse(json);
+                if (contents.omoriSupersedesCheckpoint !== fingerprint) continue;
+                validateSave(contents);
                 return true;
             } catch (error) {
-                console.warn('Could not verify the newer save ' + id, error);
+                console.warn('Could not verify the save superseding the checkpoint: ' + id, error);
             }
         }
         return false;
@@ -413,13 +445,26 @@
         Scene_Map.prototype.start = function () {
             startMap.call(this);
             if (ordinaryLoad && ordinaryLoad.target === this) ordinaryLoad = undefined;
-            if (checkpoint && checkpoint.scene === this) {
-                // Leave recovery active until the slot is consumed. If storage
-                // prevents that, the existing boot recovery returns to title.
+        };
+        const updateMap = Scene_Map.prototype.update;
+        Scene_Map.prototype.update = function () {
+            updateMap.call(this);
+            if (checkpoint && checkpoint.scene === this && SceneManager.isFocus()) checkpoint.updated = true;
+        };
+        const render = Graphics.render;
+        Graphics.render = function (stage) {
+            render.call(this, stage);
+            if (!checkpoint || checkpoint.scene !== stage || !checkpoint.updated || !this._rendered ||
+                !SceneManager.isFocus() || (window.OmoriControls && OmoriControls.isEditing())) return;
+            // A ready map can start while Android is unfocused. Keep the checkpoint
+            // until the restored map has updated and displayed a playable frame.
+            try {
                 consumeHangmanCheckpoint();
                 // Clock time spent booting or loading the map is not resumed playtime.
                 Playtime_Manager.clear();
                 checkpoint = undefined;
+            } catch (error) {
+                abandonCheckpoint(SceneManager, error);
             }
         };
 
@@ -484,5 +529,7 @@
         };
     }
 
-    window.OmoriPersistence = {install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint};
+    window.OmoriPersistence = {
+        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failCheckpointMap, tagSaveContents
+    };
 })();

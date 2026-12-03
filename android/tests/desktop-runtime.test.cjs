@@ -33,6 +33,7 @@ function game(options = {}) {
         performance: {now: options.now || (() => 0)},
         addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
         OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop, setWindowActive: noop},
+        OmoriPersistence: {failCheckpointMap: () => false},
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {catchException: error => errors.push(error), updateMain: noop}, Scene_Boot: class {},
@@ -323,11 +324,14 @@ test('a transient map error retries, and a superseded retry cannot replace the d
     ctx.SceneManager.resume = () => { ctx.SceneManager._stopped = false; };
     ctx.Graphics.printLoadingError = url => shown.push(url);
     ctx.Graphics.eraseLoadingError = noop;
-    const core = source('js/rpg_core.js');
+    const core = transform('js/rpg_core.js', source('js/rpg_core.js'));
     vm.runInContext(core.slice(core.indexOf('ResourceHandler._reloaders = [];')), ctx);
     await ctx.DataManager.loadMapData(1);
     assert.equal(ctx.$dataMap, null);
-    for (let attempt = 0; attempt < 3; attempt++) await pending.shift()();
+    for (let attempt = 0; attempt < 3; attempt++) {
+        pending.shift()();
+        await tick();
+    }
     assert.equal(ctx.ResourceHandler.exists(), true);
     assert.equal(ctx.SceneManager._stopped, true);
     assert.deepEqual(shown, ['data/Map001.json']);
@@ -343,6 +347,38 @@ test('a transient map error retries, and a superseded retry cannot replace the d
     await ctx.DataManager.loadMapData(2);
     await pending.shift()();
     assert.deepEqual(loaded, [1, 2]);
+});
+
+test('exhausting checkpoint map retries leaves the engine available to load an ordinary save', async () => {
+    const {ctx, loaded} = game({
+        fetch: async url => url.endsWith('Map132.json') ? {ok: false, status: 503} : response({id: 92})
+    });
+    const checkpointMap = {};
+    ctx.SceneManager._scene = checkpointMap;
+    const timers = [];
+    ctx.setTimeout = callback => timers.push(callback);
+    ctx.Graphics.printLoadingError = () => assert.fail('The checkpoint must not block the title with Retry');
+    ctx.SceneManager.stop = () => assert.fail('The checkpoint must not stop the title');
+    let fallbackCount = 0;
+    ctx.OmoriPersistence.failCheckpointMap = (owner, error) => {
+        assert.equal(owner, checkpointMap);
+        assert.match(error.message, /Map132\.json \(503\)/);
+        fallbackCount++;
+        ctx.SceneManager._scene = {};
+        return true;
+    };
+    const core = transform('js/rpg_core.js', source('js/rpg_core.js'));
+    vm.runInContext(core.slice(core.indexOf('ResourceHandler._reloaders = [];')), ctx);
+    await ctx.DataManager.loadMapData(132);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        timers.shift()();
+        await tick();
+    }
+    assert.equal(fallbackCount, 1);
+    assert.equal(ctx.ResourceHandler.exists(), false);
+    assert.deepEqual(loaded, []);
+    await ctx.DataManager.loadMapData(92);
+    assert.deepEqual(loaded, [92]);
 });
 
 test('asynchronous desktop plugin errors reach the engine error handler', async () => {

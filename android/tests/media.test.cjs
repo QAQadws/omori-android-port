@@ -14,7 +14,9 @@ const core = transform(coreFile, originalCore);
 const yspScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YSP_VideoPlayer.js'), 'utf8');
 const objects = fs.readFileSync(path.join(__dirname, '../../js/rpg_objects.js'), 'utf8');
 const managers = fs.readFileSync(path.join(__dirname, '../../js/rpg_managers.js'), 'utf8');
-const preloadScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/Aetherflow_PreloadEverything.js'), 'utf8');
+const preloadFile = 'js/plugins/Aetherflow_PreloadEverything.js';
+const preloadScript = transform(preloadFile, fs.readFileSync(path.join(__dirname, '../..', preloadFile), 'utf8'));
+const yepCoreScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YEP_CoreEngine.js'), 'utf8');
 
 function methods(source, begin, end) {
     return source.slice(source.indexOf(begin), source.indexOf(end, source.indexOf(begin)));
@@ -96,12 +98,15 @@ function game(audioGlobals = {}) {
         _spriteset.createUpperLayer();
         return {_spriteset};
     }
-    const SceneManager = {changeScene() { this._scene = scene(); },
+    class Scene_OmoriTitleScreen {}
+    const SceneManager = {
+        goto(sceneType) { this._nextScene = new sceneType(); },
+        changeScene() { this._scene = this._nextScene || scene(); this._nextScene = null; },
         stop() { this.stopped = true; }, resume() { this.stopped = false; }};
     function Game_Interpreter() { this._branch = {}; this._indent = 0; }
     const scheduled = [];
     const window = {};
-    const context = vm.createContext({window, document, Graphics, SceneManager, WebAudio, PIXI,
+    const context = vm.createContext({window, document, Graphics, SceneManager, Scene_OmoriTitleScreen, WebAudio, PIXI,
         Sprite: PIXI.Sprite, Spriteset_Base, Game_Interpreter, ...audioGlobals,
         setTimeout(callback) { scheduled.push(callback); return callback; },
         clearTimeout(callback) {
@@ -121,10 +126,14 @@ function game(audioGlobals = {}) {
         if (audioGlobals.XMLHttpRequest) {
             vm.runInContext(methods(core, 'function WebAudio() {', 'function Html5Audio() {'), context);
             vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.playSe ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.updateSeParameters =', 'AudioManager.playStaticSe ='), context);
             vm.runInContext(methods(managers, 'AudioManager.updateBufferParameters =', 'AudioManager.audioFileExt ='), context);
-            vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command249 ='), context);
+            vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command261 ='), context);
         }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
+        context.Yanfly = {Core: {}};
+        vm.runInContext(methods(core, 'Object.defineProperties(Array.prototype', 'function Utils()'), context);
+        vm.runInContext(methods(yepCoreScript, 'Yanfly.Core.AudioManager_playSe =', '//============================================================================='), context);
         vm.runInContext(methods(core, 'WebAudio.prototype._onLoad =', 'WebAudio.prototype._readLoopComments ='), context);
     }
     vm.runInContext(script, context);
@@ -295,6 +304,34 @@ test('an optional bad ending preload cannot stop a different scene or block its 
     wait._index = 20;
     wait.command111();
     assert.equal(wait._branch[wait._indent], true);
+});
+
+test('returning to the title releases the hospital’s unused ending preload', () => {
+    const {player, cache, SceneManager, Game_Interpreter} = game();
+    const bad = 'Bad End Credits Draft 4.webm';
+    const preload = new Game_Interpreter();
+    preload._list = mapEventList('Map390.json', 22, 1);
+    preload._index = 1;
+    preload.command355();
+    assert.equal(cache.size, 1);
+    const texture = player.loadVideo(bad);
+    const base = texture.baseTexture;
+    const source = base.source;
+    base._onCanPlay();
+
+    SceneManager.changeScene();
+    assert.equal(cache.has(base), true);
+    const ending = new Game_Interpreter();
+    ending._list = mapEventList('Map390.json', 12, 1);
+    ending._index = 154;
+    ending.command355();
+    SceneManager.changeScene();
+
+    assert.equal(cache.has(base), false);
+    assert.equal(texture.baseTexture, null);
+    assert.equal(source.src, undefined);
+    const fresh = player.loadVideo(bad);
+    assert.notEqual(fresh.baseTexture.source, source);
 });
 
 test('leaving a scene cancels the retry of its required movie, even before a sprite exists', () => {
@@ -543,7 +580,8 @@ function audioEngine() {
         abort() { this.aborted = true; this.onerror(); }
         respond(status) { this.status = status; this.response = new ArrayBuffer(16); this.onload(); }
     }
-    const AudioManager = {_path: 'audio/', audioFileExt: () => '.ogg', _bgmVolume: 100, _bgsVolume: 100, _meVolume: 100};
+    const AudioManager = {_path: 'audio/', audioFileExt: () => '.ogg', _bgmVolume: 100, _bgsVolume: 100,
+        _meVolume: 100, _seVolume: 100, _seBuffers: [], _staticBuffers: []};
     const fixture = game({AudioManager, XMLHttpRequest, Decrypter: {hasEncryptedAudio: false},
         Aetherflow: {Param: {AudioCacheSize: 20_000_000}}, Utils: {generateRuntimeId: () => 1}});
     const {WebAudio, audio} = fixture;
@@ -556,8 +594,8 @@ function audioEngine() {
         AudioManager.playBgm({name, volume: 0, pitch: 100, pan: 0});
         return AudioManager._bgmBuffer;
     }
-    function failThroughBackoff() {
-        requests.at(-1).respond(404);
+    function failThroughBackoff(request = requests.at(-1)) {
+        request.respond(404);
         for (let attempt = 0; attempt < 3; attempt++) {
             fixture.scheduled.shift()();
             requests.at(-1).respond(404);
@@ -737,6 +775,115 @@ test('a faded ambience keeps a required preload while a discarded ME resumes the
     assert.equal(ResourceHandler.exists(), false);
     assert.equal(AudioManager.isReady(), true);
     assert.equal(bgm.isPlaying(), true);
+});
+
+function sceneSoundCommands(fixture, map, event, page) {
+    const file = path.join(__dirname, '../../data/Map' + map + '.json');
+    const commands = JSON.parse(fs.readFileSync(file, 'utf8')).events[event].pages[page - 1].list;
+    const interpreter = new fixture.Game_Interpreter();
+    return index => {
+        const command = commands[index];
+        assert.ok([250, 251].includes(command.code));
+        interpreter._params = command.parameters;
+        interpreter['command' + command.code]();
+    };
+}
+
+test('the refrigerator event cancels the stopped SE retry while a newly requested effect can still retry', () => {
+    const fixture = audioEngine();
+    const {AudioManager, Graphics, SceneManager, ResourceHandler, scheduled, requests, decoding, pcm} = fixture;
+    const run = sceneSoundCommands(fixture, '078', 21, 4);
+    run(8);
+    const abandoned = requests[0];
+    const url = 'audio/se/SE_bs_ghost_moving2.ogg';
+    assert.equal(abandoned.url, url);
+    abandoned.respond(404);
+    assert.equal(scheduled.length, 1);
+    run(10);
+    assert.equal(AudioManager._seBuffers.length, 0);
+    assert.equal(AudioManager._cache.get(url), null);
+    assert.equal(scheduled.length, 0);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(AudioManager.isReady(), true);
+    assert.notEqual(SceneManager.stopped, true);
+
+    run(13);
+    assert.equal(requests.at(-1).url, 'audio/se/GEN_hit.ogg');
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(AudioManager._seBuffers[0].isPlaying(), true);
+
+    AudioManager.clearUniqueCheckSe();
+    run(8);
+    assert.notEqual(requests.at(-1), abandoned);
+    fixture.failThroughBackoff();
+    assert.equal(Graphics.loadingError, url);
+    assert.equal(SceneManager.stopped, true);
+    ResourceHandler.retry();
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(AudioManager._cache.get(url).isPlaying(), true);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(SceneManager.stopped, false);
+});
+
+test('the wedding keeps queued SE through later sounds and Stop SE suppresses a late successful decode', () => {
+    const fixture = audioEngine();
+    const {AudioManager, requests, decoding, pcm} = fixture;
+    const run = sceneSoundCommands(fixture, '171', 5, 2);
+    run(453);
+    const voice = AudioManager._seBuffers[0];
+    assert.equal(requests[0].url, 'audio/se/SE_ohoho.ogg');
+    requests[0].respond(200);
+    const delayed = decoding.shift();
+    run(454);
+    run(455);
+    run(456);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].url, 'audio/se/SE_Applause1.ogg');
+    assert.equal(AudioManager._seBuffers.length, 2);
+    assert.ok(AudioManager._seBuffers.includes(voice));
+    const applause = AudioManager._seBuffers[1];
+    assert.equal(applause._loadListeners.length, 1);
+    requests[1].respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(applause.isPlaying(), true);
+    run(459);
+    assert.equal(voice._autoPlay, false);
+    assert.equal(applause.isPlaying(), false);
+    assert.equal(AudioManager._seBuffers.length, 0);
+    delayed.done(pcm);
+    assert.equal(voice.isPlaying(), false);
+    assert.equal(voice.isReady(), false);
+    assert.equal(AudioManager._cache.get(requests[0].url), null);
+});
+
+test('Stop SE preserves independently reserved loads and static effects', () => {
+    const fixture = audioEngine();
+    const {AudioManager, WebAudio, Graphics, ResourceHandler, requests, decoding, pcm} = fixture;
+    const reserved = AudioManager.reserveSe('reserved');
+    AudioManager.playSe({name: 'reserved', volume: 90, pitch: 100, pan: 0});
+    const staticEffect = new WebAudio('audio/se/static.ogg');
+    AudioManager._staticBuffers.push(staticEffect);
+    staticEffect.play(false);
+    AudioManager.stopSe();
+    assert.equal(reserved._autoPlay, false);
+    assert.equal(AudioManager._cache.get(requests[0].url), reserved);
+    assert.equal(requests[0].aborted, undefined);
+    assert.equal(requests[1].aborted, undefined);
+    requests[1].respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(staticEffect.isPlaying(), true);
+
+    // The explicit reservation still owns its request even though its playback was stopped.
+    fixture.failThroughBackoff(requests[0]);
+    assert.equal(Graphics.loadingError, requests[0].url);
+    ResourceHandler.retry();
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(reserved.isReady(), true);
+    assert.equal(reserved.isPlaying(), false);
+    assert.equal(staticEffect.isPlaying(), true);
 });
 
 test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {

@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.util.Base64;
 import android.util.Log;
 import android.webkit.JavascriptInterface;
 
@@ -18,6 +19,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -237,6 +240,24 @@ public final class GameFiles {
             return file != null && file.isFile() ? file.lastModified() : 0;
         } catch (IOException error) {
             return 0;
+        }
+    }
+
+    @JavascriptInterface
+    public synchronized String saveFingerprint(String path) {
+        try {
+            File file = saveFile(normalize(path));
+            if (file == null || !file.isFile()) return null;
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            try (InputStream stream = new FileInputStream(file)) {
+                byte[] buffer = new byte[8192];
+                int length;
+                while ((length = stream.read(buffer)) != -1) digest.update(buffer, 0, length);
+            }
+            return Base64.encodeToString(digest.digest(), Base64.NO_WRAP);
+        } catch (IOException | NoSuchAlgorithmException error) {
+            Log.w("OmoriGame", "Could not identify save " + path, error);
+            return null;
         }
     }
 

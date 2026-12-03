@@ -92,6 +92,16 @@
                 if (isPending(buffer)) this[stopMethod]();
             };
         }
+
+        const stopSe = AudioManager.stopSe;
+        AudioManager.stopSe = function () {
+            const effects = this._seBuffers;
+            stopSe.call(this);
+            for (const buffer of effects) {
+                if (!this._staticBuffers.includes(buffer)) cancelPending(this._cache, buffer);
+            }
+            this._cache.truncateCache();
+        };
     }
 
     function play(source) {
@@ -385,12 +395,15 @@
                 return changeScene.call(this);
             } finally {
                 if (previous && previous !== this._scene) {
-                    // Preloads may span map/battle transitions. Retire sprites owned by the old scene.
+                    // Map and battle transitions may rely on a shared preload. The title ends that session.
+                    const returnedToTitle = typeof Scene_OmoriTitleScreen !== 'undefined' &&
+                        this._scene instanceof Scene_OmoriTitleScreen;
                     for (const [id, video] of Object.entries(player.getVideoMap())) {
                         if (spriteScenes.get(video) === previous) player.stopVideoById(id);
                     }
                     for (const clip of loadsByName.values()) {
-                        if (clip.requestedBy === previous && clip.users.size === 0) player.releaseVideo(clip.name);
+                        if (clip.users.size === 0 && (clip.requestedBy === previous ||
+                                (returnedToTitle && !clip.requestedBy))) player.releaseVideo(clip.name);
                     }
                     if (fullscreen && fullscreen.scene === previous) endFullscreen(Graphics);
                 }

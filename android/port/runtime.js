@@ -256,6 +256,7 @@
         }
         DataManager.loadMapData = function (mapId) {
             const request = ++generation;
+            const scene = SceneManager._scene;
             loadedMapId = undefined;
             this.unloadTiledMapData();
             this._mapLoader = false;
@@ -270,8 +271,17 @@
             Graphics.startLoading();
             const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
             const manager = this;
+            let failure;
             const run = () => load().catch(error => SceneManager.catchException(error));
-            const retry = ResourceHandler.createLoader(key, run);
+            const retry = ResourceHandler.createLoader(key, run, () => {
+                if (request !== generation) {
+                    retry.cancel();
+                } else if (OmoriPersistence.failCheckpointMap(scene, failure)) {
+                    retry.cancel();
+                    generation++;
+                    Graphics.endLoading();
+                }
+            });
             async function load() {
                 if (request !== generation) return;
                 let data, tiled;
@@ -280,6 +290,7 @@
                     while (pendingTemplates.size) await Promise.all(pendingTemplates.values());
                 } catch (error) {
                     if (request === generation) {
+                        failure = error;
                         console.error(error);
                         retry();
                     }

@@ -2,6 +2,7 @@
 
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
+const {createHash, webcrypto} = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
@@ -19,9 +20,11 @@ function fixture(files = new Map()) {
     const times = new Map();
     let full = false;
     const ctx = vm.createContext({
-        console: {warn() {}}, Scene_Map: class { start() {} detachReservation() {this.released = true;} },
+        console: {warn() {}}, Scene_Map: class { start() {} update() {} detachReservation() {this.released = true;} },
+        crypto: webcrypto,
         Scene_OmoriFile: class {loadGame() {}}, $gameTemp: {},
-        SceneManager: { catchException(error) {throw error;} }, Scene_OmoriTitleScreen: class {},
+        SceneManager: {isFocus: () => true, catchException(error) {throw error;}}, Scene_OmoriTitleScreen: class {},
+        Graphics: {render() {this._rendered = !this.skipFrame;}},
         LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
         Playtime_Manager: {clear() {this.accumulator = 0;}},
         $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
@@ -38,6 +41,10 @@ function fixture(files = new Map()) {
         OmoriHost: {
             exists: key => fs.existsSync(path.join(root, key)),
             saveModified: p => times.get(Number(p.slice(5))) || 0,
+            saveFingerprint: p => {
+                const bytes = files.get(Number(p.slice(5)));
+                return bytes === undefined ? null : createHash('sha256').update(bytes).digest('base64');
+            },
             readText: p => p === 'data/Map096.json' ? source(p) : null
         },
         ConfigManager: {applyData(config) {this.applied = config;}, save() {if (full) throw Error('ENOSPC');}},
@@ -130,7 +137,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.PluginManager = {parameters: () => ({})};
     ctx.Utils = {isOptionValid: () => false};
     ctx.ImageManager = {isObjectCharacter: () => false, clearRequest() {}};
-    ctx.Graphics = {frameCount: 1};
+    ctx.Graphics.frameCount = 1;
     ctx.console.error = () => {};
     ctx.StorageManager.isLocalMode = () => true;
     ctx.StorageManager.remove = id => files.delete(id);
@@ -244,45 +251,64 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     assert.throws(() => ctx.SceneManager.catchException(Error('unrelated engine error')), /unrelated engine error/);
 
     new ctx.Scene_Boot().start();
+    const loading = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    assert.equal(ctx.OmoriPersistence.failCheckpointMap(partial, Error('obsolete map request')), false);
+    assert.equal(ctx.OmoriPersistence.failCheckpointMap(loading, Error('could not read checkpoint map')), true);
+    assert.equal(target, ctx.Scene_OmoriTitleScreen);
+    assert.equal(loading.released, true);
+    assert.equal(ctx.$gameParty, previous);
+    assert.equal(ctx.StorageManager.load(44), saved);
+
+    new ctx.Scene_Boot().start();
     assert.equal(target, ctx.Scene_Map);
     assert.equal(ctx.Graphics.frameCount, 123);
     assert.ok(files.has(44));
-    ctx.SceneManager._nextScene.start();
+    const resumed = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    resumed.start();
+    resumed.update();
+    ctx.Graphics.render(resumed);
     assert.ok(!files.has(44));
     assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
 
-    // Equal modification times and a corrupt newer file must leave the valid checkpoint available.
+    // Older manual progress dated ahead by a clock adjustment cannot suppress the checkpoint.
+    // Even a matching fingerprint in a malformed manual save cannot suppress it.
     set(44, saved);
     times.set(44, 200);
-    times.set(1, 200);
-    set(2, '{');
-    times.set(2, 201);
+    times.set(1, 202);
+    const malformed = read('OmoriPersistence.tagSaveContents(2, JsonEx.parse(StorageManager.load(44)))');
+    delete malformed.player;
+    set(2, ctx.JsonEx.stringify(malformed));
+    times.set(2, 203);
     const liveParty = ctx.$gameParty;
     new ctx.Scene_Boot().start();
     assert.equal(target, ctx.Scene_Map);
     assert.ok(files.has(44));
     ctx.StorageManager.remove = () => { throw Error('read-only save directory'); };
     ctx.OmoriHost.renameSave = () => false;
-    ctx.SceneManager._scene = ctx.SceneManager._nextScene;
-    assert.throws(() => ctx.SceneManager._scene.start(), error => {
-        assert.match(error.message, /read-only save directory/);
-        ctx.SceneManager.catchException(error);
-        return true;
-    });
+    const replayed = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    replayed.start();
+    replayed.update();
+    ctx.Graphics.render(replayed);
     assert.equal(target, ctx.Scene_OmoriTitleScreen);
     assert.equal(ctx.SceneManager._scene, null);
     assert.equal(ctx.$gameParty, liveParty);
     assert.equal(ctx.StorageManager.load(44), saved);
 
-    // When ordinary writes work again, let a later successful save take precedence.
+    // A later successful manual save supersedes this legacy checkpoint even when dated earlier.
     read('$gameVariables.setValue(16, 7);');
-    const latest = read('JsonEx.stringify(DataManager.makeSaveContents())');
+    const latest = read('JsonEx.stringify(OmoriPersistence.tagSaveContents(1, DataManager.makeSaveContents()))');
     set(1, latest);
-    times.set(1, 202);
+    times.set(1, 190);
     new ctx.Scene_Boot().start();
     assert.equal(target, 'title');
     assert.equal(ctx.StorageManager.load(44), saved);
     assert.equal(ctx.StorageManager.load(1), latest);
+
+    // Markers for an earlier checkpoint cannot suppress a new visit to the same event.
+    const fresh = read('JsonEx.stringify(OmoriPersistence.tagSaveContents(44, JsonEx.parse(StorageManager.load(44))))');
+    set(44, fresh);
+    new ctx.Scene_Boot().start();
+    assert.equal(target, ctx.Scene_Map);
 });
 
 test('ordinary loads can recover in the file menu after either late loading phase fails', () => {
@@ -614,7 +640,7 @@ test('Hangman waits for a durable checkpoint before exiting and accepts controll
     assert.equal(ctx.Playtime_Manager.saveTime(), 100);
 });
 
-test('the hidden checkpoint survives a missing global index and is consumed only after starting the map', () => {
+test('a hidden checkpoint survives an unfocused start until the map updates and draws a visible frame', () => {
     const {ctx, files, read} = fixture();
     files.set(44, 'existing slot');
     assert.equal(ctx.DataManager.isThisGameFile(44), true);
@@ -625,7 +651,7 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     let target;
     let now = 2500;
     Object.assign(ctx, {Scene_Boot: class {start() {} fadeOutAll() {}},
-        $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3}, Graphics: {},
+        $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3},
         Playtime_Manager: {accumulator: 600, clear() {this.accumulator = now;}}});
     ctx.SceneManager.goto = scene => {target = scene; ctx.SceneManager._nextScene = new scene();};
     ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
@@ -637,8 +663,25 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     assert.equal(ctx.Graphics.frameCount, 123);
     assert.equal(ctx.$gameSystem._playtime, 2050); // Older checkpoints may only have the saved frame count.
     assert.equal(ctx.Playtime_Manager.accumulator, 600);
+    const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    ctx.SceneManager.isFocus = () => false;
+    map.start();
+    ctx.Graphics.render(map);
+    assert.equal(files.has(44), true);
+    ctx.SceneManager.isFocus = () => true;
+    ctx.Graphics.render(map);
+    assert.equal(files.has(44), true);
+    map.update();
+    ctx.Graphics.skipFrame = true;
+    ctx.Graphics.render(map);
+    assert.equal(files.has(44), true);
+    ctx.Graphics.skipFrame = false;
+    ctx.OmoriControls = {isEditing: () => true};
+    ctx.Graphics.render(map);
+    assert.equal(files.has(44), true);
+    ctx.OmoriControls.isEditing = () => false;
     now += 800;
-    ctx.SceneManager._nextScene.start();
+    ctx.Graphics.render(map);
     assert.equal(files.has(44), false);
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
     assert.equal(ctx.$gameSystem._playtime, 2050);
@@ -651,7 +694,7 @@ test('a checkpoint retired after unlink fails stays consumed on relaunch, even i
     const boot = {fadeOutAll() {}};
     function open() {
         const {ctx} = fixture(files);
-        Object.assign(ctx, {$gameSystem: {versionId: () => 3}, $dataSystem: {versionId: 3}, Graphics: {}});
+        Object.assign(ctx, {$gameSystem: {versionId: () => 3}, $dataSystem: {versionId: 3}});
         ctx.SceneManager.goto = scene => {ctx.SceneManager._nextScene = new scene();};
         ctx.SceneManager.goto(ctx.Scene_OmoriTitleScreen);
         ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
@@ -673,7 +716,10 @@ test('a checkpoint retired after unlink fails stays consumed on relaunch, even i
     first.OmoriPersistence.resumeHangmanCheckpoint(boot);
     assert.ok(first.SceneManager._nextScene instanceof first.Scene_Map);
     assert.equal(files.get(44), 'original checkpoint');
-    first.SceneManager._nextScene.start();
+    const map = first.SceneManager._scene = first.SceneManager._nextScene;
+    map.start();
+    map.update();
+    first.Graphics.render(map);
     assert.equal(files.has(44), false);
     assert.equal(files.get(retiredPath), 'original checkpoint');
 
@@ -684,7 +730,10 @@ test('a checkpoint retired after unlink fails stays consumed on relaunch, even i
     restarted.StorageManager.remove = id => files.delete(id);
     restarted.OmoriPersistence.resumeHangmanCheckpoint(boot);
     assert.ok(restarted.SceneManager._nextScene instanceof restarted.Scene_Map);
-    restarted.SceneManager._nextScene.start();
+    const nextMap = restarted.SceneManager._scene = restarted.SceneManager._nextScene;
+    nextMap.start();
+    nextMap.update();
+    restarted.Graphics.render(nextMap);
     assert.equal(files.has(44), false);
 });
 
@@ -716,5 +765,24 @@ test('checkpoint files never select an ordinary slot or publish menu metadata', 
     assert.equal(ctx.DataManager.saveGameWithoutRescue(44), true);
     assert.equal(ctx.DataManager._lastAccessedId, 3);
     assert.equal(files.get(0), globalInfo);
-    assert.equal(ctx.StorageManager.load(44), '{"newCheckpoint":true}');
+    const checkpoint = JSON.parse(ctx.StorageManager.load(44));
+    assert.equal(checkpoint.newCheckpoint, true);
+    assert.match(checkpoint.omoriCheckpointNonce, /^[a-f0-9]{32}$/);
+    const identity = ctx.OmoriHost.saveFingerprint('save/44');
+    ctx.DataManager.makeSavefileInfo = slotPreview;
+    ctx.DataManager.saveGlobalInfo = index => set(0, JSON.stringify(index));
+    ctx.DataManager.makeSaveContents = () => ({ordinarySave: true});
+    assert.equal(ctx.DataManager.saveGameWithoutRescue(1), true);
+    assert.deepEqual(JSON.parse(ctx.StorageManager.load(1)), {
+        ordinarySave: true,
+        omoriSupersedesCheckpoint: identity
+    });
+    ctx.DataManager.makeSaveContents = () => ({newCheckpoint: true});
+    assert.equal(ctx.DataManager.saveGameWithoutRescue(44), true);
+    assert.notEqual(ctx.OmoriHost.saveFingerprint('save/44'), identity);
+
+    files.delete(44);
+    ctx.DataManager.makeSaveContents = () => ({ordinarySave: true});
+    assert.equal(ctx.DataManager.saveGameWithoutRescue(1), true);
+    assert.deepEqual(JSON.parse(ctx.StorageManager.load(1)), {ordinarySave: true});
 });

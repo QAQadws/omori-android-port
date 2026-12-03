@@ -105,7 +105,7 @@ function adaptResourceRetry(source) {
             }, retryInterval[retryCount++]);
         } else {
             if (resignMethod) resignMethod();
-            if (!url) return;
+            if (cancelled || !url) return;
             if (reloaders.length === 0) {
                 Graphics.printLoadingError(url);
                 SceneManager.stop();
@@ -171,8 +171,20 @@ exports.transform = function transform(relativePath, source) {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');
     }
+    if (relativePath === 'js/plugins/Aetherflow_PreloadEverything.js') {
+        // A queued effect still belongs to Stop SE, even before it has a source node.
+        source = replaceRequired(source, 'return audio.isPlaying();',
+            'return audio.isPlaying() || (!audio.isReady() && audio._autoPlay);');
+        source = replaceRequired(source, '        buffer.play(false);',
+            '        if (buffer.isReady() || !buffer._autoPlay) buffer.play(false);');
+        return replaceRequired(source, '        this._seBuffers.push(buffer);',
+            '        if (!this._seBuffers.includes(buffer)) this._seBuffers.push(buffer);');
+    }
     if (relativePath === 'js/rpg_core.js') return adaptResourceRetry(adaptAudioLoading(source));
     if (relativePath === 'js/rpg_managers.js') {
+        // Keep the checkpoint reference in the same atomic write as the save payload.
+        source = replaceRequired(source, 'var json = JsonEx.stringify(this.makeSaveContents());',
+            'var json = JsonEx.stringify(OmoriPersistence.tagSaveContents(savefileId, this.makeSaveContents()));');
         // The single-use checkpoint is loaded directly, without menu metadata.
         source = replaceRequired(source, '    StorageManager.save(savefileId, json);',
             '    StorageManager.save(savefileId, json);\n    if (savefileId === 44) return true;');
