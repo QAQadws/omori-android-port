@@ -12,7 +12,8 @@
         visibilityButton: () => 11,
         tap: index => presses.push(index),
         setButtons: (id, buttons) => presses.push(...buttons),
-        clear() {}
+        clear() {},
+        suppressHeldKeys() {}
     };
 </script>
 <script defer src="../port/controls-layout.js"></script>

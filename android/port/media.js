@@ -61,6 +61,35 @@
             onLoad.call(this);
             AudioManager._cache.truncateCache();
         };
+
+        const loadStaticSe = AudioManager.loadStaticSe;
+        AudioManager.loadStaticSe = function (se) {
+            if (!se.name || this.isStaticSe(se)) return;
+            const url = this._path + 'se/' + encodeURIComponent(se.name) + this.audioFileExt();
+            const item = this._cache._items[this._generateCacheKey(url)];
+            if (!item || item.reservationId !== this._systemReservationId || !(item.buffer instanceof WebAudio)) {
+                return loadStaticSe.call(this, se);
+            }
+
+            // Static UI playback needs its own voice, but the system preload already owns the fetch and decode.
+            const source = item.buffer;
+            const voice = Object.create(WebAudio.prototype);
+            voice.clear();
+            voice._url = url;
+            voice._reservedSeName = se.name;
+            this._staticBuffers.push(voice);
+            function useDecodedAudio() {
+                voice._buffer = source._buffer;
+                voice._totalTime = source._totalTime;
+                voice._sampleRate = source._sampleRate;
+                voice._loopStart = source._loopStart;
+                voice._loopLength = source._loopLength;
+                onLoad.call(voice);
+            }
+            if (source.isReady()) useDecodedAudio();
+            else source.addLoadListener(useDecodedAudio);
+        };
+
         function isPending(buffer) {
             return buffer instanceof WebAudio && !buffer.isReady();
         }

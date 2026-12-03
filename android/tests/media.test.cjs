@@ -129,8 +129,9 @@ function game(audioGlobals = {}) {
         if (audioGlobals.XMLHttpRequest) {
             vm.runInContext(methods(core, 'function WebAudio() {', 'function Html5Audio() {'), context);
             vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.playSe ='), context);
-            vm.runInContext(methods(managers, 'AudioManager.updateSeParameters =', 'AudioManager.playStaticSe ='), context);
-            vm.runInContext(methods(managers, 'AudioManager.updateBufferParameters =', 'AudioManager.audioFileExt ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.updateSeParameters =', 'AudioManager.stopAll ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.createBuffer =', 'AudioManager.audioFileExt ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.shouldUseHtml5Audio =', 'AudioManager.checkErrors ='), context);
             vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command261 ='), context);
         }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
@@ -1234,6 +1235,60 @@ test('duplicate system reservations share one pending sound and preserve its ret
     decoding.shift().done(pcm);
     assert.equal(effect.isReady(), true);
     assert.equal(ResourceHandler.exists(), false);
+});
+
+test('stock menu sounds share system preloads without sharing playback state', () => {
+    const fixture = audioEngine();
+    const {context, AudioManager, Graphics, ResourceHandler, requests, decoding, pcm} = fixture;
+    context.Scene_Boot = {};
+    context.$dataSystem = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/System.json'), 'utf8'));
+    context.Aetherflow.Param.PreloadSystem = true;
+    vm.runInContext(methods(preloadScript, 'Scene_Boot.loadSystemAudio =', 'Scene_Boot.loadGlobalContainer ='), context);
+    vm.runInContext(methods(managers, 'function SoundManager() {', 'SoundManager.playBuzzer ='), context);
+    context.Scene_Boot.loadSystemAudio();
+
+    const [cursor, ok] = context.$dataSystem.sounds;
+    const cursorUrl = 'audio/se/sys_cursor1.ogg';
+    const okUrl = 'audio/se/' + ok.name + '.ogg';
+    assert.equal(cursor.name, 'sys_cursor1');
+    const cursorRequests = () => requests.filter(request => request.url === cursorUrl);
+    const readyCursor = AudioManager._cache.get(cursorUrl);
+    const loadingOk = AudioManager._cache.get(okUrl);
+    cursorRequests()[0].respond(200);
+    decoding.shift().done(pcm);
+
+    context.SoundManager.preloadImportantSounds();
+    const [staticCursor, staticOk] = AudioManager._staticBuffers;
+    assert.equal(cursorRequests().length, 1);
+    assert.notEqual(staticCursor, readyCursor);
+    assert.equal(staticCursor._buffer, readyCursor._buffer);
+    assert.notEqual(staticOk, loadingOk);
+    assert.equal(staticOk.isReady(), false);
+
+    Graphics.frameCount = 0;
+    AudioManager.playSe(cursor);
+    context.SoundManager.playCursor();
+    assert.equal(readyCursor.isPlaying(), true);
+    assert.equal(staticCursor.isPlaying(), true);
+    AudioManager.stopSe();
+    assert.equal(readyCursor.isPlaying(), false);
+    assert.equal(staticCursor.isPlaying(), true);
+
+    context.SoundManager.playOk();
+    const okRequests = () => requests.filter(request => request.url === okUrl);
+    assert.equal(okRequests().length, 1);
+    fixture.failThroughBackoff(okRequests()[0]);
+    assert.equal(okRequests().length, 4);
+    assert.equal(Graphics.loadingError, okUrl);
+    assert.equal(ResourceHandler.exists(), true);
+    ResourceHandler.retry();
+    assert.equal(okRequests().length, 5);
+    okRequests().at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(staticOk._buffer, loadingOk._buffer);
+    assert.equal(staticOk.isPlaying(), true);
+    assert.equal(loadingOk.isPlaying(), false);
 });
 
 test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {

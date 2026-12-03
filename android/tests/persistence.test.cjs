@@ -317,7 +317,7 @@ function ordinaryLoadFixture() {
     const {ctx, read, files} = state;
     const liveParty = {}, liveMap = {}, liveTiles = {}, work = [];
     const controls = {followerControl: true, followerControlId: 2, followerStop: true, followerCollision: true};
-    Object.assign(ctx, {$gameParty: liveParty, $dataMap: liveMap, Graphics: {frameCount: 50},
+    Object.assign(ctx, {$gameParty: liveParty, $dataMap: liveMap, Graphics: {frameCount: 50, render() {this._rendered = true;}},
         Playtime_Manager: {accumulator: 10}, EXA: {FC: {...controls}},
         SoundManager: {playLoad() {}, playBuzzer() {work.push('buzzer');}}});
     Object.assign(ctx.AudioManager, {saveBgm: () => 'old bgm', saveBgs: () => 'old bgs',
@@ -466,8 +466,67 @@ test('a saved child event failing during the first map update discards its movie
 
     const healthy = enterSavedMap();
     healthy.update();
+    ctx.Graphics.render(healthy);
     assert.equal(ctx.$gameParty.id, 2);
     assert.throws(() => ctx.SceneManager.catchException(Error('later error')), /later error/);
+    assert.equal(ctx.SceneManager._scene, healthy);
+});
+
+function useGameRenderer(ctx, read) {
+    let contextLost = false;
+    const renderer = {
+        gl: {isContextLost: () => contextLost}, emit() {}, bindRenderTexture() {},
+        currentRenderer: {start() {}, flush() {}}, textureGC: {update() {}}
+    };
+    Object.assign(ctx.Graphics, {_renderer: renderer, _restoreContext() {}, _skipCount: 0, _maxSkip: 0});
+    ctx.WebGLRenderer = {prototype: renderer};
+    const pixi = source('js/libs/pixi.js');
+    const draw = pixi.indexOf('WebGLRenderer.prototype.render = function render(');
+    read(pixi.slice(draw, pixi.indexOf('\n    };', draw) + 7));
+    const engine = source('js/plugins/GTP_OmoriFixes.js');
+    const present = engine.indexOf('static render(stage) {');
+    read('Graphics.render = function ' + engine.slice(present + 'static '.length, engine.indexOf('\n\t\t}', present) + 4));
+    return {setContextLost(value) {contextLost = value;}};
+}
+
+test('an ordinary load rolls back a failed first draw after the WebGL context returns', () => {
+    const {ctx, files, read, liveParty, liveMap} = ordinaryLoadFixture();
+    const renderer = useGameRenderer(ctx, read);
+    ctx.OmoriPersistence.install();
+    function enterSavedMap(draw) {
+        const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+        menu.loadGame();
+        menu.terminate();
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        map.updateTransform = () => {};
+        map.renderWebGL = draw;
+        map.start();
+        map.update();
+        return map;
+    }
+
+    const broken = enterSavedMap(() => {throw Error('could not draw the restored map');});
+    renderer.setContextLost(true);
+    ctx.Graphics.render(broken);
+    assert.equal(ctx.Graphics._rendered, true, 'OMORI marks the frame even when Pixi cannot draw');
+    assert.equal(ctx.$gameParty.id, 2);
+    renderer.setContextLost(false);
+    ctx.Graphics.render(broken);
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
+    assert.equal(broken.released, true);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(ctx.$dataMap, liveMap);
+    assert.equal(files.get(2), 'original bytes');
+
+    let drawn = 0;
+    const healthy = enterSavedMap(() => {drawn++;});
+    ctx.Graphics.render(healthy);
+    assert.equal(drawn, 1);
+    assert.equal(ctx.$gameParty.id, 2);
+    healthy.renderWebGL = () => {throw Error('later draw error');};
+    assert.throws(() => ctx.Graphics.render(healthy), /later draw error/);
     assert.equal(ctx.SceneManager._scene, healthy);
 });
 
@@ -562,6 +621,7 @@ test('a broken destination tileset abandons a pending load and cannot poison lat
     const loadedMap = ctx.SceneManager._scene;
     loadedMap.start();
     loadedMap.update();
+    ctx.Graphics.render(loadedMap);
     // An image requested during ordinary active gameplay still offers Retry.
     ctx.ResourceHandler._defaultRetryInterval = [];
     const gameplayImage = 'img/pictures/QA-gameplay.png';
@@ -651,6 +711,7 @@ test('a failed Toast Grave note restores the previous session and cancels the ab
     assert.equal(ctx.AudioManager.isReady(), true);
     loadedMap.start();
     loadedMap.update();
+    ctx.Graphics.render(loadedMap);
     ctx.ResourceHandler._defaultRetryInterval = [];
     ctx.AudioManager.reserveSe('SE_light_match');
     requests.at(-1).respond(404);
@@ -946,6 +1007,54 @@ test('a hidden checkpoint survives an unfocused start until the map updates and 
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
     assert.equal(ctx.$gameSystem._playtime, 2050);
     assert.equal(ctx.Playtime_Manager.accumulator, 3300);
+});
+
+test('Hangman retains its checkpoint when the WebGL context is lost or the first map draw fails', () => {
+    const {ctx, files, read} = fixture(new Map([[44, 'original checkpoint']]));
+    const renderer = useGameRenderer(ctx, read);
+    const originalParty = ctx.$gameParty = {id: 'title'};
+    ctx.$dataSystem.versionId = 1;
+    ctx.SceneManager.goto = scene => {ctx.SceneManager._nextScene = new scene();};
+    ctx.ImageManager.clearRequest = () => {};
+    ctx.DataManager.loadGame = () => {
+        ctx.$gameParty = {id: 'checkpoint'};
+        ctx.$gameSystem = {versionId: () => 1};
+        return true;
+    };
+    ctx.StorageManager.remove = id => files.delete(id);
+    ctx.OmoriPersistence.install();
+    function resume(draw) {
+        ctx.OmoriPersistence.resumeHangmanCheckpoint({fadeOutAll() {}});
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        map.updateTransform = () => {};
+        map.renderWebGL = draw;
+        map.start();
+        map.update();
+        return map;
+    }
+
+    const broken = resume(() => {throw Error('could not draw the restored checkpoint');});
+    renderer.setContextLost(true);
+    ctx.Graphics.render(broken);
+    assert.equal(ctx.Graphics._rendered, true, 'OMORI marks the frame even when Pixi cannot draw');
+    assert.equal(files.get(44), 'original checkpoint');
+    assert.equal(ctx.$gameParty.id, 'checkpoint');
+
+    renderer.setContextLost(false);
+    ctx.Graphics.render(broken);
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriTitleScreen);
+    assert.equal(broken.released, true);
+    assert.equal(ctx.$gameParty, originalParty);
+    assert.equal(files.get(44), 'original checkpoint');
+
+    let drawn = 0;
+    const healthy = resume(() => {drawn++;});
+    ctx.Graphics.render(healthy);
+    assert.equal(drawn, 1);
+    assert.equal(ctx.$gameParty.id, 'checkpoint');
+    assert.equal(files.has(44), false);
 });
 
 test('a checkpoint retired after unlink fails stays consumed on relaunch, even if cleanup also fails', () => {

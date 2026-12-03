@@ -85,7 +85,7 @@
         });
     }
 
-    function install(root, clearContacts) {
+    function install(root, clearEditorInput) {
         const targets = new Map(Array.from(root.querySelectorAll('[data-layout-id]'),
             el => [el.dataset.layoutId, el]));
         const tools = root.querySelector('.control-tools');
@@ -376,7 +376,7 @@
 
         function open() {
             if (editing || root.classList.contains('is-collapsed')) return;
-            clearContacts();
+            clearEditorInput();
             editing = true;
             current = copy(saved);
             root.classList.add('is-editing');
@@ -385,7 +385,7 @@
             refresh();
         }
 
-        function close(save) {
+        function close(save, consumedKeyCode) {
             if (!editing) return;
             releaseDrag();
             if (save) {
@@ -397,7 +397,7 @@
             panel.hidden = true;
             settings.tabIndex = -1;
             root.classList.remove('is-editing', 'is-moving-controls');
-            clearContacts();
+            clearEditorInput(consumedKeyCode);
             refresh();
             if (panel.contains(document.activeElement) || document.activeElement === settings) document.activeElement.blur();
         }
@@ -467,7 +467,7 @@
             if (editing && event.key === 'Escape') {
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                close(false);
+                if (!event.repeat) close(false, event.keyCode);
             }
         }, true);
         window.addEventListener('blur', releaseDrag);

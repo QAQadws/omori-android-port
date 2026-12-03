@@ -502,6 +502,55 @@ test('late map responses cannot publish data or schedule retries after the loadi
     }
 });
 
+test('map cancellation and failed attempts stop outstanding external tileset reads', async () => {
+    const map = '/data/Map132.json';
+    const tiled = '/maps/map132.json';
+    const snow = '/maps/DW_SnowForest.json';
+
+    for (const abandoned of [false, true]) {
+        let firstResponse;
+        let firstTileset;
+        let retry;
+        let readActualFiles = false;
+        const {ctx, loaded} = game({
+            host: {exists: key => key === tiled.slice(1)},
+            fetch(url, {signal} = {}) {
+                if (!readActualFiles && (url === map || url === snow)) {
+                    return new Promise((resolve, reject) => {
+                        if (url === map) firstResponse = resolve;
+                        else firstTileset = {signal};
+                        if (signal) signal.addEventListener('abort', () => reject(signal.reason), {once: true});
+                    });
+                }
+                return Promise.resolve({ok: true, text: () => source(url.slice(1))});
+            }
+        });
+        ctx.AbortController = AbortController;
+        ctx.ResourceHandler.createLoader = (key, read) => Object.assign(() => {retry = read;}, {cancel: noop});
+        const scene = ctx.SceneManager._scene = {name: 'loading snowy forest'};
+        const pending = ctx.DataManager.loadMapData(132);
+        await tick();
+        assert.ok(firstTileset);
+        if (abandoned) ctx.OmoriAndroid.cancelMapLoad(scene);
+        else firstResponse({ok: false, status: 503});
+        await tick();
+        assert.equal(firstTileset.signal?.aborted, true, 'the old tileset must stop reading');
+        await pending;
+        assert.deepEqual(loaded, []);
+
+        if (abandoned) {
+            assert.equal(retry, undefined);
+        } else {
+            readActualFiles = true;
+            await retry();
+            const tileset = ctx.DataManager._tempTiledData.tilesets.find(tile => tile.source === 'DW_SnowForest.json');
+            assert.equal(ctx.DataManager._mapLoader, true);
+            assert.ok(tileset.tilecount > 0);
+            assert.notEqual(ctx.$dataMap, null);
+        }
+    }
+});
+
 test('exhausted save-map retries leave the engine available when persistence can recover', async () => {
     const {ctx, loaded} = game({
         fetch: async url => url.endsWith('Map132.json') ? {ok: false, status: 503} : response({id: 92})

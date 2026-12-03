@@ -526,16 +526,33 @@
             const load = activeSaveMap(this);
             if (!load || !SceneManager.isFocus()) return;
             // Restored interpreters first resume their events here, after Scene_Map.start().
-            if (load === ordinaryLoad) ordinaryLoad = undefined;
-            else load.updated = true;
+            load.updated = true;
+        };
+        const changeScene = SceneManager.changeScene;
+        SceneManager.changeScene = function () {
+            const load = activeSaveMap(this._scene);
+            changeScene.call(this);
+            // A restored event can finish a transition before the next frame is drawn.
+            if (load && load === ordinaryLoad && this._scene !== load.target) ordinaryLoad = undefined;
         };
         const render = Graphics.render;
         Graphics.render = function (stage) {
-            render.call(this, stage);
-            if (!checkpoint || checkpoint.scene !== stage || !checkpoint.updated || !this._rendered ||
+            try {
+                render.call(this, stage);
+            } catch (error) {
+                if (!failSaveMap(stage, error)) throw error;
+                return;
+            }
+            const load = activeSaveMap(stage);
+            if (!load || !load.updated || !this._rendered ||
                 !SceneManager.isFocus() || (window.OmoriControls && OmoriControls.isEditing())) return;
-            // A ready map can start while Android is unfocused. Keep the checkpoint
-            // until the restored map has updated and displayed a playable frame.
+            // OMORI marks the frame rendered even when Pixi skips a lost WebGL context.
+            const gl = this._renderer && this._renderer.gl;
+            if (gl && gl.isContextLost()) return;
+            if (load === ordinaryLoad) {
+                ordinaryLoad = undefined;
+                return;
+            }
             try {
                 consumeHangmanCheckpoint();
                 // Clock time spent booting or loading the map is not resumed playtime.

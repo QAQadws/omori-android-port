@@ -237,9 +237,10 @@
         controls.appendChild(tools);
         visibilityToggle = makeVisibilityToggle();
         tools.appendChild(visibilityToggle);
-        layout = OmoriControlLayout.install(controls, () => {
+        layout = OmoriControlLayout.install(controls, consumedKeyCode => {
             clearContacts();
             // A physical button pressed in the editor should require a new edge in gameplay.
+            OmoriGamepad.suppressHeldKeys(consumedKeyCode);
             if (window.Input) Input.clear();
             if (window.TouchInput) TouchInput.clear();
             if (window.KeyboardInput) KeyboardInput.clear();

@@ -94,8 +94,9 @@
         return text;
     }
 
-    async function readAsset(key) {
-        const response = await fetch('/' + key.split('/').map(encodeURIComponent).join('/'));
+    async function readAsset(key, signal) {
+        const options = signal ? {signal} : undefined;
+        const response = await fetch('/' + key.split('/').map(encodeURIComponent).join('/'), options);
         if (!response.ok) throw new Error('Cannot load ' + key + ' (' + response.status + ')');
         return response.text();
     }
@@ -134,8 +135,9 @@
 
     function cancelMapLoad(scene) {
         if (!mapRequest || mapRequest.scene !== scene) return;
-        const {retry} = mapRequest;
+        const {retry, controller} = mapRequest;
         mapRequest = undefined;
+        if (controller) controller.abort();
         retry.cancel();
         Graphics.endLoading();
     }
@@ -253,15 +255,15 @@
             // Boot may restore slot 44 before Scene_Map even starts loading.
             return isDatabaseLoaded.call(this) && pendingTemplates.size === 0;
         };
-        async function loadTiled(mapId) {
+        async function loadTiled(mapId, signal) {
             const key = 'maps/map' + mapId + '.json';
             // Event-only maps in the project use MV's original tile data.
             if (!host.exists(key)) return null;
-            const tiled = JSON.parse(await readAsset(key));
+            const tiled = JSON.parse(await readAsset(key, signal));
             await Promise.all(tiled.tilesets.map(async tileset => {
                 if (tileset.source) {
                     const source = 'maps/' + tileset.source.split(/[\\/]/).pop();
-                    Object.assign(tileset, JSON.parse(await readAsset(source)));
+                    Object.assign(tileset, JSON.parse(await readAsset(source, signal)));
                 }
             }));
             return tiled;
@@ -309,11 +311,17 @@
 
             async function load() {
                 if (!canContinue()) return;
+                // Older WebViews can still ignore stale responses without cancelling their transport.
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                const signal = controller && controller.signal;
+                request.controller = controller;
                 let data, tiled;
                 try {
-                    [data, tiled] = await Promise.all([readAsset(key).then(JSON.parse), loadTiled(mapId)]);
+                    [data, tiled] = await Promise.all([readAsset(key, signal).then(JSON.parse), loadTiled(mapId, signal)]);
                     while (pendingTemplates.size) await Promise.all(pendingTemplates.values());
                 } catch (error) {
+                    // The next attempt must not stack new reads on top of the failed attempt's work.
+                    if (controller) controller.abort();
                     if (canContinue()) {
                         failure = error;
                         console.error(error);

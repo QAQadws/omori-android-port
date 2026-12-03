@@ -422,7 +422,7 @@ test('a pending resource retry does not queue taps on the game canvas', browserT
     assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
 });
 
-test('opening and closing the touch editor consumes held and queued gamepad input', browserTestOptions, async t => {
+test('opening and closing the touch editor consumes held and queued controller and keyboard input', browserTestOptions, async t => {
     const root = path.resolve(__dirname, '../..');
     const core = fs.readFileSync(path.join(root, 'js/rpg_core.js'), 'utf8');
     const stockInput = core.slice(core.indexOf('function Input()'), core.indexOf('function TouchInput()'));
@@ -442,12 +442,15 @@ test('opening and closing the touch editor consumes held and queued gamepad inpu
     ` + bridge + `
         OmoriGamepad.install();
         Input.clear();
+        Input._setupEventHandlers();
         window.native = (mask, x) => OmoriGamepad.updateNativePad(23, 'Fixture pad', mask, x, 0);
         window.gameplayActions = () => {
             Input.update();
             return ['ok','right','cancel'].map(name=>Input.isPressed(name));
         };
     `);
+    const sendKey = (type, key, windowsVirtualKeyCode, autoRepeat = false) =>
+        send('Input.dispatchKeyEvent', {type, key, code: key, windowsVirtualKeyCode, autoRepeat});
 
     await evaluate('native(1, 1)');
     assert.deepEqual(await evaluate('gameplayActions()'), [true, true, false]);
@@ -474,10 +477,36 @@ test('opening and closing the touch editor consumes held and queued gamepad inpu
 
     await tap('.layout-toggle');
     await evaluate('native(1, 0)');
-    await send('Input.dispatchKeyEvent', {type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
-    await send('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await sendKey('rawKeyDown', 'Escape', 27);
     assert.equal(await evaluate('OmoriControls.isEditing()'), false);
     assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false]);
+    await sendKey('rawKeyDown', 'Escape', 27, true);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false], 'Escape repeat cannot cancel gameplay');
+    await sendKey('keyUp', 'Escape', 27);
+    await sendKey('rawKeyDown', 'Escape', 27);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, true]);
+    await sendKey('keyUp', 'Escape', 27);
+    await evaluate('native(0, 0)');
+
+    await sendKey('rawKeyDown', 'ArrowRight', 39);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, true, false]);
+    await tap('.layout-toggle');
+    await tap('.layout-done');
+    await sendKey('rawKeyDown', 'ArrowRight', 39, true);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false], 'held direction waits for release');
+    await sendKey('keyUp', 'ArrowRight', 39);
+    await sendKey('rawKeyDown', 'ArrowRight', 39);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, true, false]);
+    await sendKey('keyUp', 'ArrowRight', 39);
+
+    await sendKey('rawKeyDown', 'Escape', 27);
+    await tap('.layout-toggle');
+    await sendKey('rawKeyDown', 'Escape', 27, true);
+    assert.equal(await evaluate('OmoriControls.isEditing()'), true, 'held Escape cannot discard the editor');
+    await sendKey('keyUp', 'Escape', 27);
+    await sendKey('rawKeyDown', 'Escape', 27);
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false);
+    await sendKey('keyUp', 'Escape', 27);
 });
 
 test('default utilities and shoulders occupy two adjacent top rows', browserTestOptions, async t => {

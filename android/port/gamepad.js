@@ -18,6 +18,8 @@
     let activePads = [virtual];
     let focused = true;
     const contacts = new Map();
+    const heldKeys = new Set();
+    const suppressedKeys = new Set();
     let gameplayPresses = 0;
     const opposite = {left: 'right', right: 'left', up: 'down', down: 'up'};
     // Right stick click first. Keep the D-pad for navigation and Guide for Android.
@@ -29,6 +31,12 @@
     let installed = false;
 
     function action(index) { return Input.gamepadMapper && Input.gamepadMapper[index]; }
+
+    function suppressHeldKeys(consumedKeyCode) {
+        // Escape can close the layout editor before it reaches the document listener.
+        if (consumedKeyCode !== undefined) heldKeys.add(consumedKeyCode);
+        for (const code of heldKeys) suppressedKeys.add(code);
+    }
 
     function recordPresses(pad, pressed) {
         // Preserve raw edges for remapping. Resolve movement in arrival order
@@ -199,8 +207,6 @@
         let lastShortcut;
         let resuming = false;
         const clearedBrowserButtons = new Map();
-        const heldKeys = new Set();
-        const suppressedKeys = new Set();
         window.addEventListener('gamepaddisconnected', event => {
             const index = event.gamepad.index * 2 + 1;
             clearedBrowserButtons.delete(index);
@@ -254,7 +260,7 @@
 
         const printLoadingError = Graphics.printLoadingError;
         Graphics.printLoadingError = function (url) {
-            for (const code of heldKeys) suppressedKeys.add(code);
+            suppressHeldKeys();
             Input.clear();
             if (window.KeyboardInput) KeyboardInput.clear();
             if (window.TouchInput && TouchInput.clear) TouchInput.clear();
@@ -532,6 +538,6 @@
         installed = true;
     }
 
-    window.OmoriGamepad = {install, setButtons, tap, clear, action, visibilityButton,
+    window.OmoriGamepad = {install, setButtons, tap, clear, action, visibilityButton, suppressHeldKeys,
         getGamepads: () => activePads, updateNativePad, removeNativePad, clearNativePads};
 })();
