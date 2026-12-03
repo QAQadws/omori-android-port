@@ -5,12 +5,16 @@ plugins {
 def generatedGame = layout.buildDirectory.dir('generated/omori')
 def gameRoot = projectDir.parentFile
 def assetDirectories = ['audio', 'data', 'fonts', 'icon', 'img', 'js', 'languages', 'maps', 'movies']
+def englishSource = file(providers.environmentVariable('OMORI_ENGLISH_ROOT').getOrElse('locales-src/en'))
 
 def prepareGame = tasks.register('prepareOmoriGame', Exec) {
     inputs.file(new File(gameRoot, 'index.html'))
     inputs.files(assetDirectories.collect { new File(gameRoot, it) })
     inputs.dir('port')
     inputs.file('prepare-game.cjs')
+    inputs.file('locale-assets.cjs')
+    inputs.files(fileTree(englishSource))
+    inputs.property('englishSource', englishSource.absolutePath)
     outputs.dir(generatedGame)
     commandLine 'node', file('prepare-game.cjs'), generatedGame.get().asFile
 }
@@ -22,8 +26,8 @@ android {
         applicationId 'local.omori.port'
         minSdk 26
         targetSdk 35
-        versionCode 6
-        versionName '1.0.8-android.6'
+        versionCode 7
+        versionName '1.0.8-android.7'
     }
     sourceSets.main {
         assets.srcDir(generatedGame.map { it.dir('assets') })

@@ -3,6 +3,29 @@
     'use strict';
 
     const host = window.OmoriHost;
+    const language = host.gameLanguage();
+    const reloadKey = 'omori.languageReload';
+    let switching = false;
+
+    window.OmoriLocale = {
+        current: () => language,
+        switchTo(next) {
+            if (next !== 'sc' && next !== 'en') return false;
+            if (next === language || switching) return true;
+            try {
+                // The title options normally persist volume and bindings on leaving the menu.
+                ConfigManager.save();
+                if (!host.saveGameLanguage(next)) return false;
+            } catch (error) {
+                console.error('Cannot save language settings', error);
+                return false;
+            }
+            switching = true;
+            try { sessionStorage.setItem(reloadKey, next); } catch {}
+            window.location.reload();
+            return true;
+        }
+    };
 
     function normalize(value) {
         const parts = [];
@@ -114,6 +137,12 @@
         window.process = { platform: 'android', mainModule: { filename: '/index.html' } };
         Utils.isNwjs = () => false;
         StorageManager.isLocalMode = () => true;
+        OmoriLanguageGame.install(plugins, language);
+        if (language === 'en') {
+            // MV checks the composite face before drawing its first window. Load both
+            // alphabets up front, including the Chinese label in the English menu.
+            document.fonts.load('20px GameFont', 'OMORI 简体中文').catch(error => console.error(error));
+        }
         // Android WebView can decode the original Ogg, WAV and MP3 streams directly.
         for (const plugin of plugins) {
             if (['Dev', 'AudioStreaming', 'OggOnly'].includes(plugin.name)) plugin.status = false;
@@ -121,6 +150,15 @@
     }
 
     function start() {
+        OmoriLanguageGame.start();
+        OmoriLanguageMenu.install();
+        // A language change returns directly to the title after normal engine initialization.
+        try {
+            if (sessionStorage.getItem(reloadKey) === language) {
+                if (window.Galv?.ASPLASH) Galv.ASPLASH.splashed = true;
+                sessionStorage.removeItem(reloadKey);
+            }
+        } catch {}
         OmoriGamepad.install();
         AudioManager.audioFileExt = () => '.ogg';
         Game_Interpreter.prototype.videoFileExt = () => '.webm';

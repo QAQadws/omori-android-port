@@ -3,10 +3,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const yaml = require('../js/libs/js-yaml-master');
 const { transform } = require('./port/transform.cjs');
+const { stageEnglishText } = require('./port/language-data.cjs');
+const { stageEnglishAssets } = require('./locale-assets.cjs');
 
 const project = path.dirname(__dirname);
 const generated = path.resolve(process.argv[2]);
 const game = path.join(generated, 'assets', 'game');
+const englishSource = process.env.OMORI_ENGLISH_ROOT
+    ? path.resolve(process.env.OMORI_ENGLISH_ROOT) : path.join(__dirname, 'locales-src', 'en');
+const portScripts = ['gamepad.js', 'controls-layout.js', 'controls.js', 'language-game.js', 'language-menu.js'];
 const extensions = {
     audio: ['.ogg', '.m4a'], data: ['.json', '.yaml'], fonts: ['.ttf', '.otf', '.css'],
     icon: ['.png'], img: ['.png', '.jpg', '.json', '.yaml'], js: ['.js'],
@@ -50,8 +55,8 @@ function stage(source, relative) {
             .replace(/(<meta name="viewport" content=")[^"]+/, '$1width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no')
             .replace('</head>', '    <link rel="stylesheet" href="port/controls.css">\n</head>')
             .replace(/(\s*<script[^>]*src="js\/libs\/pixi.js")/, '\n    <script src="port/runtime.js"></script>$1')
-            .replace(/(\s*<script[^>]*src="js\/main.js")/, '\n    <script src="port/gamepad.js"></script>\n    <script src="port/controls-layout.js"></script>\n    <script src="port/controls.js"></script>$1');
-        for (const needed of ['port/runtime.js', 'port/gamepad.js', 'port/controls-layout.js', 'port/controls.js', 'viewport-fit=cover']) {
+            .replace(/(\s*<script[^>]*src="js\/main.js")/, portScripts.map(name => '\n    <script src="port/' + name + '"></script>').join('') + '$1');
+        for (const needed of ['port/runtime.js', ...portScripts.map(name => 'port/' + name), 'viewport-fit=cover']) {
             if (!mobile.includes(needed)) throw new Error('Cannot adapt index.html: ' + needed);
         }
         writeText(target, mobile);
@@ -65,11 +70,23 @@ for (const [directory, types] of Object.entries(extensions)) {
         if (!types.includes(path.extname(source).toLowerCase())) return;
         const relative = path.relative(project, source).split(path.sep).join('/');
         if (relative.startsWith('js/libs/js-yaml-master/') || relative === 'js/libs/greenworks.js') return;
+        if (relative.startsWith('languages/en/')) return; // Merged with the active game's text schema below.
         stage(source, relative);
     });
 }
+if (process.env.OMORI_ENGLISH_ROOT && !fs.existsSync(englishSource)) {
+    throw new Error('Cannot find OMORI_ENGLISH_ROOT: ' + englishSource);
+}
+fs.mkdirSync(path.join(game, 'languages', 'en'), {recursive: true});
+const englishText = path.join(englishSource, 'languages', 'en');
+stageEnglishText(project, (basename, data) => {
+    const relative = 'languages/en/' + basename;
+    files.add(relative);
+    writeText(path.join(game, relative), JSON.stringify(data));
+}, fs.existsSync(englishText) ? englishText : undefined);
+const variants = stageEnglishAssets({project, game, files, source: englishSource});
 stage(path.join(project, 'index.html'), 'index.html');
-for (const name of ['runtime.js', 'gamepad.js', 'controls-layout.js', 'controls.js', 'controls.css']) {
+for (const name of ['runtime.js', ...portScripts, 'controls.css']) {
     stage(path.join(__dirname, 'port', name), 'port/' + name);
 }
 // Drop removed or renamed assets from earlier builds so the lookup index matches the APK.
@@ -80,4 +97,4 @@ writeText(path.join(generated, 'assets', 'paths.json'), JSON.stringify([...files
 const drawable = path.join(generated, 'res', 'drawable-nodpi');
 fs.mkdirSync(drawable, {recursive: true});
 copyAsset(path.join(project, 'icon', 'icon.png'), path.join(drawable, 'omori_icon.png'));
-console.log('Prepared ' + files.size + ' Android game assets.');
+console.log('Prepared ' + files.size + ' Android game assets (' + variants.length + ' English overrides).');

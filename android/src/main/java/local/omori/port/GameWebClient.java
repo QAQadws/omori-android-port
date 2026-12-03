@@ -58,6 +58,7 @@ final class GameWebClient extends WebViewClient implements Closeable {
         if (!local(uri)) return empty(403, "Forbidden");
         String method = request.getMethod();
         if (!"GET".equals(method) && !"HEAD".equals(method)) return empty(405, "Method Not Allowed");
+        if (request.isForMainFrame() && "/index.html".equals(uri.getPath())) files.beginPage();
         String file = files.findAsset(uri.getPath());
         if (file == null) {
             Log.w("OmoriGame", "Missing asset: " + uri.getPath());
@@ -72,6 +73,9 @@ final class GameWebClient extends WebViewClient implements Closeable {
             Map<String, String> headers = new LinkedHashMap<>();
             headers.put("Accept-Ranges", "bytes");
             String mime = mimeType(file);
+            if ("text/html".equals(mime) || files.hasEnglishVariant(uri.getPath())) {
+                headers.put("Cache-Control", "no-store");
+            }
             if ("text/html".equals(mime)) {
                 // RPG Maker evaluates event scripts and creates inline styles and blob image URLs.
                 headers.put("Content-Security-Policy", "default-src 'self'; "

@@ -1,5 +1,6 @@
 /.gradle/
 /build/
+/locales-src/
 /local.properties
 /.idea/
 /*.iml

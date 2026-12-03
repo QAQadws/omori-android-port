@@ -1,11 +1,14 @@
 'use strict';
 
+const {adaptGameLanguage} = require('./language-data.cjs');
+
 function replaceRequired(source, original, replacement) {
     if (!source.includes(original)) throw new Error('Android port could not locate: ' + original);
     return source.replace(original, replacement);
 }
 
 exports.transform = function transform(relativePath, source) {
+    source = adaptGameLanguage(relativePath, source);
     if (relativePath === 'js/rpg_managers.js') {
         // A literal '%' in names such as $DW_OMORI_RUN%(8) must remain URL-encoded.
         return replaceRequired(source, 'Bitmap.load(decodeURIComponent(path))',

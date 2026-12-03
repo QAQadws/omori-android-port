@@ -1,6 +1,7 @@
 package local.omori.port;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.AssetManager;
 import android.system.ErrnoException;
 import android.system.Os;
@@ -27,7 +28,10 @@ import java.util.TreeSet;
 
 /** Index of bundled game assets and the game's private, writable save directory. */
 public final class GameFiles {
+    private static final String ENGLISH_ASSETS = "locale/en/";
     private final AssetManager assets;
+    private final SharedPreferences preferences;
+    private volatile String language;
     private final File saveDir;
     private final Runnable finish;
     private final Set<String> files = new HashSet<>();
@@ -36,6 +40,8 @@ public final class GameFiles {
 
     GameFiles(Context context, Runnable finish) throws IOException, JSONException {
         this.assets = context.getAssets();
+        this.preferences = context.getSharedPreferences("omori", Context.MODE_PRIVATE);
+        beginPage();
         this.finish = finish;
         this.saveDir = new File(context.getFilesDir(), "save").getCanonicalFile();
         if (!saveDir.isDirectory() && !saveDir.mkdirs()) {
@@ -89,10 +95,37 @@ public final class GameFiles {
         return path.toString();
     }
 
+    // One locale per document, including CSS and movie requests issued before game scripts run.
+    void beginPage() {
+        language = "en".equals(preferences.getString("language", "sc")) ? "en" : "sc";
+    }
+
+    @JavascriptInterface
+    public String gameLanguage() { return language; }
+
+    @JavascriptInterface
+    public boolean saveGameLanguage(String code) {
+        if (!"sc".equals(code) && !"en".equals(code)) return false;
+        return preferences.edit().putString("language", code).commit();
+    }
+
+    private String indexedFile(String path) {
+        return files.contains(path) ? path : foldedFiles.get(fold(path));
+    }
+
+    boolean hasEnglishVariant(String path) {
+        String normalized = normalize(path);
+        return normalized != null && indexedFile(ENGLISH_ASSETS + normalized) != null;
+    }
+
     String findAsset(String path) {
         String normalized = normalize(path);
         if (normalized == null || isSavePath(normalized)) return null;
-        return files.contains(normalized) ? normalized : foldedFiles.get(fold(normalized));
+        if ("en".equals(language)) {
+            String variant = indexedFile(ENGLISH_ASSETS + normalized);
+            if (variant != null) return variant;
+        }
+        return indexedFile(normalized);
     }
 
     private boolean isSavePath(String path) {
@@ -144,7 +177,17 @@ public final class GameFiles {
                 return null;
             }
         }
-        Set<String> names = children.get(fold(normalized));
+        String key = fold(normalized);
+        Set<String> names = children.get(key);
+        if ("en".equals(language)) {
+            Set<String> extra = children.get(normalized.isEmpty() ? "locale/en" : ENGLISH_ASSETS + key);
+            if (extra != null) {
+                Set<String> merged = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+                merged.addAll(extra);
+                if (names != null) merged.addAll(names);
+                names = merged;
+            }
+        }
         return names == null ? null : new JSONArray(names).toString();
     }
 
@@ -153,7 +196,9 @@ public final class GameFiles {
         String normalized = normalize(path);
         if (normalized == null) return false;
         if (!isSavePath(normalized)) {
-            return children.containsKey(fold(normalized)) || findAsset(normalized) != null;
+            String key = fold(normalized);
+            return children.containsKey(key) || findAsset(normalized) != null
+                    || ("en".equals(language) && children.containsKey(ENGLISH_ASSETS + key));
         }
         try {
             File file = saveFile(normalized);
