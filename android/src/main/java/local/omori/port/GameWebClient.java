@@ -25,11 +25,18 @@ final class GameWebClient extends WebViewClient implements Closeable {
     private final GameFiles files;
     private final AssetManager assets;
     private final ZipFile apk;
+    private final Runnable onGameLoaded;
 
-    GameWebClient(Context context, GameFiles files) throws IOException {
+    GameWebClient(Context context, GameFiles files, Runnable onGameLoaded) throws IOException {
         this.files = files;
         this.assets = context.getAssets();
         this.apk = new ZipFile(context.getApplicationInfo().sourceDir);
+        this.onGameLoaded = onGameLoaded;
+    }
+
+    @Override
+    public void onPageFinished(WebView view, String url) {
+        if (ENTRY.equals(url)) onGameLoaded.run();
     }
 
     private static boolean local(Uri uri) {

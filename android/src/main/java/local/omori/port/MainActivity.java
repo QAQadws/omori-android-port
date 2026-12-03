@@ -7,6 +7,8 @@ import android.media.AudioManager;
 import android.os.Bundle;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -24,6 +26,7 @@ import java.io.IOException;
 public final class MainActivity extends Activity {
     private WebView game;
     private GameWebClient client;
+    private GameControllerInput controllers;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -33,10 +36,11 @@ public final class MainActivity extends Activity {
         fullscreen();
         try {
             GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish));
-            client = new GameWebClient(this, files);
+            client = new GameWebClient(this, files, () -> controllers.resend());
             boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             WebView.setWebContentsDebuggingEnabled(debug);
             game = new WebView(this);
+            controllers = new GameControllerInput(game);
             game.setBackgroundColor(Color.BLACK);
             game.setHorizontalScrollBarEnabled(false);
             game.setVerticalScrollBarEnabled(false);
@@ -87,6 +91,19 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) fullscreen();
+        else if (controllers != null) controllers.clear();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (controllers != null && controllers.key(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (controllers != null && controllers.motion(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override
@@ -97,6 +114,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (controllers != null) controllers.clear();
         if (game != null) {
             game.evaluateJavascript("if (window.WebAudio && WebAudio._context"
                     + " && WebAudio._context.state === 'running') WebAudio._context.suspend();", null);
@@ -113,6 +131,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (controllers != null) controllers.close();
         if (game != null) {
             game.removeJavascriptInterface("OmoriHost");
             ((ViewGroup)game.getParent()).removeView(game);

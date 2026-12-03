@@ -10,7 +10,8 @@ const {transform} = require('../port/transform.cjs');
 const root = path.resolve(__dirname, '../..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8').replace(/\r\n/g, '\n');
 const core = read('js/rpg_core.js');
-const base = read('js/plugins/Omori BASE.js');
+const baseFile = 'js/plugins/Omori BASE.js';
+const base = transform(baseFile, read(baseFile));
 const fixes = read('js/plugins/GTP_OmoriFixes.js');
 const optionsFile = 'js/plugins/Omori Main Menu - Scene Options.js';
 const options = transform(optionsFile, read(optionsFile));
@@ -34,7 +35,8 @@ function game() {
         SceneManager: {}, ConfigManager: {}, KeyboardInput: {clear() {}},
         TouchInput: {isPressed: () => false, isTriggered: () => false},
         ResourceHandler: {exists: () => false}, navigator: {getGamepads: () => pads},
-        OmoriControls: {refreshMapping() {}, setRemapping: state => extraButtons.push(state)},
+        OmoriControls: {refreshMapping() {}, setRemapping: state => extraButtons.push(state),
+            visible: true, toggleVisibility() { this.visible = !this.visible; }},
         addEventListener: (name, callback) => { events[name] = callback; }
     });
     vm.runInContext([
@@ -68,11 +70,170 @@ test('touch uses the stock bindings, reports raw indices and preserves taps betw
         pad.setButtons(1, [Number(index)]);
         pad.setButtons(1, []);
         Input.update();
-        assert.equal(Input.isTriggered(name), true, name);
-        assert.equal(Input._gamepadStates[Input._lastGamepad][index], true);
+        const gameplayButton = Number(index) !== pad.visibilityButton();
+        assert.equal(Input.isTriggered(name), gameplayButton, name);
+        assert.equal(Input._gamepadStates[Input._lastGamepad][index], gameplayButton);
         Input.update();
         assert.equal(Input.isPressed(name), false);
     }
+});
+
+test('right stick click toggles once and is absent from game and remapping input', () => {
+    const {pads, Input, OmoriGamepad: pad, OmoriControls: overlay} = game();
+    const device = physical();
+    pads.push(device);
+    assert.equal(pad.visibilityButton(), 11);
+    device.buttons[11].pressed = true;
+    device.buttons[0].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, false);
+    assert.equal(Input.isTriggered('ok'), true);
+    assert.equal(Input.isPressed('ELEVEN11'), false);
+    assert.equal(Input._gamepadStates[1][11], false);
+    Input.clear(); // The settings window does this while capturing a binding.
+    for (let i = 0; i < 45; i++) Input.update();
+    assert.equal(overlay.visible, false);
+    assert.equal(Input._gamepadStates[1][11], false);
+    device.buttons[11].pressed = false;
+    Input.update();
+    device.buttons[11].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, true);
+});
+
+test('the shortcut leaves custom bindings intact and ignores a held button when resuming', () => {
+    const {pads, events, Input, OmoriGamepad: pad, OmoriControls: overlay} = game();
+    const device = physical();
+    pads.push(device);
+    Input.gamepadMapper[0] = 'ELEVEN11';
+    Input.gamepadMapper[11] = 'ok';
+    assert.equal(pad.visibilityButton(), 10);
+    device.buttons[11].pressed = true;
+    Input.update();
+    assert.equal(Input.isTriggered('ok'), true);
+    assert.equal(overlay.visible, true);
+    events.blur();
+    device.buttons[10].pressed = true;
+    events.focus();
+    Input.update();
+    assert.equal(overlay.visible, true);
+    device.buttons[10].pressed = false;
+    Input.update();
+    device.buttons[10].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, false);
+    pads[0] = null;
+    Input.update();
+    pads[0] = physical();
+    pads[0].buttons[10].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, true);
+    assert.equal(Input.gamepadMapper[11], 'ok');
+});
+
+test('two controllers track independent presses and a fully bound profile keeps every game action', () => {
+    const {pads, Input, OmoriGamepad: pad, OmoriControls: overlay} = game();
+    pads.push(physical('pad 1', 0), physical('pad 2', 1));
+    pads[0].buttons[11].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, false);
+    pads[1].buttons[11].pressed = true;
+    Input.update();
+    assert.equal(overlay.visible, true);
+    Input.update();
+    assert.equal(overlay.visible, true);
+    for (let i = 0; i < 17; i++) Input.gamepadMapper[i] = 'action' + i;
+    assert.equal(pad.visibilityButton(), null);
+    Input.update();
+    assert.equal(Input.isPressed('action11'), true);
+    assert.equal(overlay.visible, true);
+});
+
+test('Android callbacks preserve short A and R3 taps and use the native controller icon atlas', () => {
+    const {pads, Input, Bitmap, OmoriGamepad: pad, OmoriControls: overlay} = game();
+    const bitmap = new Bitmap();
+    const send = mask => pad.updateNativePad(91, 'Wireless Controller (054c)', mask, 0, 0);
+    pads.push(null, null, null, null); // This WebView exposes no pads, even after Android sees one.
+    send(1 | (1 << 11));
+    send(0);
+    Input.update();
+    const slot = Input._lastGamepad;
+    assert.equal(Input.isTriggered('ok'), true);
+    assert.equal(Input._gamepadStates[slot][0], true);
+    assert.equal(Input._gamepadStates[slot][11], false);
+    assert.equal(overlay.visible, false);
+    assert.equal(bitmap.determineVendorRect(), 72);
+    send(1 << 11);
+    Input.update();
+    assert.equal(overlay.visible, true); // release and repress between polls
+    Input.update();
+    assert.equal(overlay.visible, true);
+    assert.equal(Input.isPressed('ok'), false);
+    pad.removeNativePad(91);
+    Input.update();
+    assert.equal(Input._gamepadStates[slot], undefined);
+    assert.equal(bitmap.determineVendorRect(), 144);
+});
+
+test('native slots survive independent hotplug and touch cleanup; focus loss releases native input', () => {
+    const {pads, Input, Bitmap, OmoriGamepad: pad, events} = game();
+    pad.updateNativePad(12, 'Xbox (045e)', 1 << 2, 0.8, 0);
+    Input.update();
+    const firstSlot = Input._lastGamepad;
+    assert.equal(Input.isPressed('shift'), true);
+    assert.equal(Input.dir4, 6);
+    assert.equal(new Bitmap().determineVendorRect(), 144);
+    pads.push(physical('Browser controller'));
+    pads[0].buttons[2].pressed = true;
+    pad.updateNativePad(28, 'Other pad', 1 << 3, 0, 0);
+    pad.setButtons(5, [0]);
+    Input.update();
+    const secondSlot = pad.getGamepads().find(p => p?.id === 'Other pad').index;
+    pad.clear();
+    pad.removeNativePad(12);
+    Input.update();
+    assert.equal(pad.getGamepads()[secondSlot].id, 'Other pad');
+    assert.equal(Input._gamepadStates[firstSlot], undefined);
+    assert.equal(Input.isPressed('shift'), true); // independently held by browser
+    assert.equal(Input.isPressed('tag'), true);
+    assert.equal(Input.isPressed('ok'), false);
+    assert.equal(Input.dir4, 0);
+    pads[0] = null;
+    events.blur();
+    pad.updateNativePad(28, 'Other pad', 1, 1, 1); // late Android event after focus loss
+    events.focus();
+    Input.update();
+    assert.equal(Input.isPressed('shift'), false);
+    assert.equal(Input.isPressed('tag'), false);
+    assert.equal(Input.isPressed('ok'), false);
+    assert.equal(Input.dir4, 0);
+    pad.updateNativePad(28, 'Other pad', 1 << 3, 0, 0);
+    Input.update();
+    assert.equal(Input.isTriggered('tag'), true);
+    pad.clearNativePads();
+    Input.update();
+    assert.equal(Input.isPressed('tag'), false);
+});
+
+test('Android button taps can rebind gameplay in the raw gamepad settings window', () => {
+    const {Input, Window_OmoMenuOptionsControls, OmoriGamepad: pad} = game();
+    const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+        index: () => 1, _optionsList: [null, {key: 0}], _keyPromptWindow: {open() {}, close() {}},
+        makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+    });
+    menu.onCommandOk();
+    while (menu._gamePadInputDelay) menu.updateInputReplacement();
+    pad.updateNativePad(81, 'KunPeng 20', 1 << 11, 0, 0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, true);
+    pad.updateNativePad(81, 'KunPeng 20', 1 << 2, 0, 0);
+    pad.updateNativePad(81, 'KunPeng 20', 0, 0, 0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(menu._waitingForInput, false);
+    assert.equal(pad.action(2), 'ok');
+    assert.equal(pad.action(0), 'shift');
 });
 
 test('overlapping fingers and held directions retain stock diagonals and repeat', () => {
@@ -106,7 +267,7 @@ test('a release on one device cannot release an action held on another', () => {
     Input._onKeyDown(keyboard);
     pad.setButtons(1, [0]);
     Input.update();
-    pads.push(device); // A new browser slot displaces the virtual controller.
+    pads.push(device);
     device.buttons[0].pressed = true;
     Input.update();
     assert.equal(Input._gamepadStates[0][0], true);

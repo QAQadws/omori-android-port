@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Touch controls regression fixture</title>
+<link rel="stylesheet" href="../port/controls.css">
+<script>
+    const actions = ['ok', 'escape', 'shift', 'tag', 'pageup', 'pagedown', 'SIX6', 'SEVEN7',
+        'tab', 'NINE9', 'TEN10', 'ELEVEN11', 'up', 'down', 'left', 'right', 'SIXTEEN16'];
+    const presses = [];
+    window.OmoriGamepad = {
+        action: index => actions[index],
+        visibilityButton: () => 11,
+        tap: index => presses.push(index),
+        setButtons: (id, buttons) => presses.push(...buttons),
+        clear() {}
+    };
+</script>
+<script defer src="../port/controls-layout.js"></script>
+<script defer src="../port/controls.js"></script>

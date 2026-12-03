@@ -2,16 +2,86 @@
 (function () {
     'use strict';
 
-    const virtual = {
-        index: -1, id: 'OMORI touch controller', mapping: 'standard', connected: true,
-        axes: [0, 0], buttons: Array.from({length: 17}, () => ({pressed: false}))
-    };
+    function makeController(index, id) {
+        return {index, id, mapping: 'standard', connected: true,
+            axes: [0, 0], buttons: Array.from({length: 17}, () => ({pressed: false}))};
+    }
+
+    // Slot 0 is touch, odd slots are browser devices, positive even slots are Android devices.
+    // The remapping window can retain a raw slot while another controller connects or disconnects.
+    const virtual = makeController(0, 'OMORI touch controller');
+    const nativePads = new Map();
+    const shortcutHolds = new Map();
+    let activePads = [virtual];
+    let focused = true;
     const contacts = new Map();
     const latched = new Set();
+    // Right stick click first. Keep the D-pad for navigation and Guide for Android.
+    const shortcutCandidates = [11, 10, 9, 7, 6, 8, 4, 5, 3, 2, 1, 0];
+    const unusedActions = new Set(['SIX6', 'SEVEN7', 'NINE9', 'TEN10', 'ELEVEN11', 'SIXTEEN16']);
+    const releasedButton = {pressed: false};
     let held = new Set();
     let installed = false;
 
     function action(index) { return Input.gamepadMapper && Input.gamepadMapper[index]; }
+
+    function visibilityButton() {
+        for (const index of shortcutCandidates) {
+            const binding = action(index);
+            if (!binding || unusedActions.has(binding)) return index;
+        }
+        return null;
+    }
+
+    function updateNativePad(deviceId, label, mask, leftX, leftY) {
+        if (!focused) return;
+        let pad = nativePads.get(deviceId);
+        if (!pad) {
+            const slots = new Set(Array.from(nativePads.values(), device => device.index));
+            let index = 2;
+            while (slots.has(index)) index += 2;
+            pad = makeController(index, label);
+            pad.mask = 0;
+            pad.pendingPresses = 0;
+            nativePads.set(deviceId, pad);
+        }
+        // Android can deliver both halves of a tap before MV advances one frame.
+        pad.pendingPresses |= mask & ~pad.mask;
+        pad.mask = mask;
+        pad.axes[0] = leftX;
+        pad.axes[1] = leftY;
+    }
+
+    function removeNativePad(deviceId) {
+        const pad = nativePads.get(deviceId);
+        if (!pad) return;
+        nativePads.delete(deviceId);
+        delete activePads[pad.index];
+        shortcutHolds.delete(pad.index);
+    }
+
+    function clearNativePads() {
+        for (const id of nativePads.keys()) removeNativePad(id);
+    }
+
+    function sampleGamepads() {
+        const pads = [virtual];
+        const browserPads = navigator.getGamepads && navigator.getGamepads() || [];
+        for (const pad of browserPads) {
+            if (!pad || !pad.connected) continue;
+            const index = pad.index * 2 + 1;
+            pads[index] = {index, id: pad.id, mapping: pad.mapping, connected: true,
+                buttons: pad.buttons, axes: pad.axes};
+        }
+        for (const pad of nativePads.values()) {
+            pad.framePresses = pad.pendingPresses;
+            pad.pendingPresses = 0;
+            const mask = pad.mask | pad.framePresses;
+            pad.buttons.forEach((button, i) => { button.pressed = (mask & (1 << i)) !== 0; });
+            pads[pad.index] = pad;
+        }
+        return pads;
+    }
 
     function tap(index) {
         latched.add(index);
@@ -41,6 +111,15 @@
 
     function installInput() {
         let lastVendor;
+        let lastShortcut;
+        let resuming = false;
+        window.addEventListener('gamepaddisconnected', event => {
+            const index = event.gamepad.index * 2 + 1;
+            shortcutHolds.delete(index);
+            delete activePads[index];
+        });
+        window.addEventListener('blur', () => { focused = false; clearNativePads(); });
+        window.addEventListener('focus', () => { resuming = !focused; focused = true; });
         const mapped = new Set();
         const padActions = new Set();
         const clearInput = Input.clear;
@@ -53,21 +132,22 @@
         };
 
         Input._pollGamepads = function () {
-            const pads = navigator.getGamepads && navigator.getGamepads() || [];
-            // Put the touch pad after the browser's physical slots; a newly exposed
-            // physical slot must never inherit the virtual pad's previous buttons.
-            const nextIndex = pads.length;
-            if (virtual.index !== nextIndex) {
-                if (this._lastGamepad === virtual.index) this._lastGamepad = nextIndex;
-                delete this._gamepadStates[virtual.index];
-                virtual.index = nextIndex;
+            const pads = sampleGamepads();
+            this._gamepadStates.forEach((state, i) => {
+                if (!pads[i] || activePads[i]?.id !== pads[i].id) {
+                    delete this._gamepadStates[i];
+                    if (this._lastGamepad === i) this._lastGamepad = virtual.index;
+                }
+            });
+            this._gamepadStates.length = pads.length;
+            activePads = pads;
+            const shortcut = visibilityButton();
+            const canToggle = focused && !resuming && (lastShortcut === undefined || lastShortcut === shortcut);
+            lastShortcut = shortcut;
+            resuming = false;
+            for (const i of shortcutHolds.keys()) {
+                if (!pads[i]?.connected || !pads[i].buttons[shortcut]?.pressed) shortcutHolds.delete(i);
             }
-            for (let i = 0; i < pads.length; i++) {
-                if (!pads[i] || !pads[i].connected) delete this._gamepadStates[i];
-            }
-            this._gamepadStates.length = nextIndex + 1;
-            virtual.buttons.forEach((b, i) => { b.pressed = held.has(i) || latched.has(i); });
-            latched.clear();
 
             // OMORI's reader applies the axis threshold and records raw buttons and
             // the last-used pad. Its single shared output would let the release on
@@ -75,7 +155,27 @@
             const state = this._currentState;
             this._currentState = {};
             try {
-                for (const pad of pads) if (pad && pad.connected) this._updateGamepadState(pad);
+                let toggle = false;
+                for (const pad of pads) {
+                    if (!pad || pad === virtual) continue;
+                    if (!pad.buttons[shortcut]?.pressed) {
+                        this._updateGamepadState(pad);
+                        continue;
+                    }
+                    if (canToggle && (shortcutHolds.get(pad.index) !== pad.id || (pad.framePresses & (1 << shortcut)))) {
+                        toggle = true;
+                        this._lastGamepad = pad.index;
+                    }
+                    shortcutHolds.set(pad.index, pad.id);
+                    // Browser button objects are read-only. Exclude the shortcut
+                    // before OMORI can interpret it as a gameplay or remapping input.
+                    const buttons = Array.from(pad.buttons);
+                    buttons[shortcut] = releasedButton;
+                    this._updateGamepadState({index: pad.index, axes: pad.axes, buttons});
+                }
+                if (toggle) OmoriControls.toggleVisibility();
+                virtual.buttons.forEach((b, i) => { b.pressed = i !== shortcut && (held.has(i) || latched.has(i)); });
+                latched.clear();
                 this._updateGamepadState(virtual);
             } finally {
                 this._currentState = state;
@@ -130,11 +230,6 @@
             defaultMap.call(this);
             refreshControls();
         };
-        const vendorRect = Bitmap.prototype.determineVendorRect;
-        Bitmap.prototype.determineVendorRect = function () {
-            if (Input._lastGamepad == null || Input._lastGamepad === virtual.index) return 144; // Xbox atlas column
-            return vendorRect.call(this);
-        };
         const setup = Sprite_InputButton.prototype.setupInput;
         Sprite_InputButton.prototype.setupInput = function (input, type, gamepad) {
             if (type === undefined && ConfigManager.gamepadTips) type = 'gamepadBlack24';
@@ -181,5 +276,6 @@
         installed = true;
     }
 
-    window.OmoriGamepad = {install, setButtons, tap, clear, action};
+    window.OmoriGamepad = {install, setButtons, tap, clear, action, visibilityButton,
+        getGamepads: () => activePads, updateNativePad, removeNativePad, clearNativePads};
 })();

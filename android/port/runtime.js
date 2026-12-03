@@ -132,9 +132,21 @@
         Yanfly.updateResolution = function () {};
         Yanfly.moveToCenter = function () {};
         Graphics._updateRealScale = function () {
-            const width = window.OmoriControls ? window.OmoriControls.gameWidth() : window.innerWidth;
-            this._realScale = Math.min(width / this._width, window.innerHeight / this._height);
+            this._realScale = Math.min(window.innerWidth / this._width, window.innerHeight / this._height);
         };
+
+        const updateMain = SceneManager.updateMain;
+        SceneManager.updateMain = function () {
+            if (!window.OmoriControls?.isEditing()) return updateMain.call(this);
+            // Keep button releases current and discard time spent arranging controls.
+            this._currentTime = this._getTimeInMsWithoutMobileSafari();
+            this.updateInputData();
+            this.requestUpdate();
+        };
+        window.addEventListener('resize', () => {
+            // MV clears the canvas when resizing it. Redraw the paused scene for the editor.
+            if (window.OmoriControls?.isEditing()) requestAnimationFrame(() => SceneManager.renderScene());
+        });
     }
 
     window.OmoriAndroid = { install, start };

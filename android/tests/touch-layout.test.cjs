@@ -1,0 +1,313 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {spawn} = require('node:child_process');
+const {pathToFileURL} = require('node:url');
+const {setTimeout: wait} = require('node:timers/promises');
+
+const browserPath = [
+    process.env.OMORI_TEST_BROWSER,
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+    '/usr/bin/chromium', '/usr/bin/google-chrome',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+].find(candidate => candidate && fs.existsSync(candidate));
+const fixture = pathToFileURL(path.join(__dirname, 'touch-layout.html')).href;
+
+// A fresh Chromium profile gives this test genuine pointer capture, range inputs and localStorage.
+async function openFixture(t) {
+    const tmp = fs.realpathSync(os.tmpdir());
+    const profile = fs.mkdtempSync(path.join(tmp, 'omori-touch-layout-'));
+    const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--disable-extensions',
+        '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
+        '--user-data-dir=' + profile, fixture], {windowsHide: true, stdio: 'ignore'});
+    const exit = new Promise(resolve => browser.once('exit', resolve));
+    let socket;
+    t.after(async () => {
+        if (socket?.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({id: 0, method: 'Browser.close'}));
+            await Promise.race([exit, wait(1500)]);
+            socket.close();
+        }
+        if (browser.exitCode === null && browser.signalCode === null) {
+            browser.kill();
+            await exit;
+        }
+        if (path.dirname(fs.realpathSync(profile)) === tmp) {
+            fs.rmSync(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 150});
+        }
+    });
+    const address = path.join(profile, 'DevToolsActivePort');
+    for (let i = 0; i < 150 && !fs.existsSync(address) && browser.exitCode === null; i++) await wait(60);
+    const port = fs.readFileSync(address, 'utf8').split(/\r?\n/)[0];
+    const tabs = await fetch('http://127.0.0.1:' + port + '/json/list').then(r => r.json());
+    socket = new WebSocket(tabs.find(tab => tab.url === fixture).webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => {
+        socket.onopen = resolve;
+        socket.onerror = reject;
+    });
+    const pending = new Map();
+    let id = 0;
+    socket.onmessage = ({data}) => {
+        const reply = JSON.parse(data);
+        if (!pending.has(reply.id)) return;
+        const {resolve, reject} = pending.get(reply.id);
+        pending.delete(reply.id);
+        if (reply.error) reject(Error(reply.error.message));
+        else resolve(reply.result);
+    };
+    function send(method, params = {}) {
+        return new Promise((resolve, reject) => {
+            pending.set(++id, {resolve, reject});
+            socket.send(JSON.stringify({id, method, params}));
+        });
+    }
+    async function evaluate(expression) {
+        const result = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
+        if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+        return result.result.value;
+    }
+    async function point(selector) {
+        return evaluate('(()=>{const r=document.querySelector(' + JSON.stringify(selector) +
+            ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height};})()');
+    }
+    async function touch(type, point) {
+        const touchPoints = point ? [{id: 1, x: point.x, y: point.y}] : [];
+        await send('Input.dispatchTouchEvent', {type, touchPoints});
+    }
+    async function tap(selector) {
+        const center = await point(selector);
+        assert.ok(center.width > 0, 'Control must be visible: ' + selector);
+        await touch('touchStart', center);
+        await touch('touchEnd');
+    }
+    async function resize(width, height) {
+        await send('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: true});
+        await evaluate('new Promise(requestAnimationFrame).then(()=>new Promise(requestAnimationFrame))');
+    }
+    async function drag(selector, dx, dy) {
+        const start = await point(selector);
+        await touch('touchStart', start);
+        await touch('touchMove', {x: start.x + dx, y: start.y + dy});
+        await touch('touchEnd');
+    }
+    async function sliderEnd(selector, end) {
+        const slider = await point(selector);
+        await touch('touchStart', {x: slider.x + end * (slider.width / 2 - 1), y: slider.y});
+        await touch('touchEnd');
+    }
+    async function reload() {
+        await evaluate('window.beforeReload = true');
+        await send('Page.reload', {ignoreCache: true});
+        for (let i = 0; i < 100; i++) {
+            if (await evaluate('!window.beforeReload && !!document.querySelector(".layout-toggle")')) return;
+            await wait(40);
+        }
+        throw Error('Touch layout fixture failed to reload');
+    }
+    await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 2});
+    return {evaluate, point, tap, resize, drag, sliderEnd, reload};
+}
+
+const browserTestOptions = {
+    skip: !browserPath || typeof WebSocket === 'undefined' ? 'Requires Chromium and Node.js 22 or newer' : false,
+    timeout: 25000
+};
+const dpad = '[data-layout-id="dpad"]';
+const face = '[data-layout-id="facepad"]';
+const faceButton = index => 'button[data-button="' + index + '"]';
+const dpadSize = '.layout-size-dpad input';
+const faceSize = '.layout-size-face input';
+const opacity = '.layout-opacity input';
+const readStorage = 'JSON.parse(localStorage.getItem("omori.touchLayout.v1"))';
+
+function near(actual, expected, label) {
+    assert.ok(Math.abs(actual - expected) < 1.1, label + ': expected ' + expected + ', got ' + actual);
+}
+
+test('default header keeps the shoulders mirrored and gives the utilities their own touch targets', browserTestOptions, async t => {
+    const {evaluate, point, tap, resize} = await openFixture(t);
+    const selectors = [faceButton(4), faceButton(5), faceButton(8), '.layout-toggle', '.visibility-toggle'];
+    for (const [width, height] of [[584, 290], [640, 360], [732, 360], [1024, 600]]) {
+        await resize(width, height);
+        const header = await Promise.all(selectors.map(point));
+        const [lb, rb, view, settings, eye] = header;
+        near(lb.x, width - rb.x, 'shoulder insets at ' + width);
+        near(lb.y, rb.y, 'shoulder row at ' + width);
+        assert.ok(view.x < width / 2 && settings.x > width / 2 && eye.x > width / 2);
+        for (const utility of [view, settings, eye]) {
+            assert.ok(utility.y - utility.height / 2 >= lb.y + lb.height / 2 - .1,
+                'utility targets sit below the shoulder row at ' + width);
+        }
+        const pads = await Promise.all([dpad, face].map(point));
+        const targets = header.concat(pads);
+        header.forEach((button, i) => {
+            assert.ok(button.width >= 48 && button.height >= 48, selectors[i] + ' hit area');
+            for (const other of targets.slice(i + 1)) {
+                assert.ok(Math.abs(button.x - other.x) >= (button.width + other.width) / 2 - .1 ||
+                    Math.abs(button.y - other.y) >= (button.height + other.height) / 2 - .1,
+                selectors[i] + ' has a separate touch target at ' + width);
+            }
+        });
+        if (width === 732) {
+            const gutter = (width - height * 4 / 3) / 2;
+            for (const button of [lb, view]) assert.ok(button.x + button.width / 2 <= gutter);
+            for (const button of [rb, settings, eye]) assert.ok(button.x - button.width / 2 >= width - gutter);
+        }
+        await tap('.visibility-toggle');
+        assert.equal(await evaluate(`Array.from(document.querySelectorAll('#omori-controls button'))
+            .filter(button => button.getBoundingClientRect().width).length`), 1);
+        assert.deepEqual(await point('.visibility-toggle'), eye, 'reveal stays under the same finger');
+        await tap('.visibility-toggle');
+        assert.deepEqual(await Promise.all(selectors.map(point)), header, 'revealing restores the full header');
+    }
+    for (const i of [4, 5, 8]) await tap(faceButton(i));
+    assert.deepEqual(await evaluate('presses'), [4, 5, 8]);
+    await resize(584, 290);
+    await evaluate('OmoriControls.setRemapping(true)');
+    const mappingButtons = [4, 5, 6, 7, 8, 9, 10, 16];
+    assert.equal((await point(faceButton(11))).width, 0, 'R3 is reserved for visibility');
+    for (const i of mappingButtons) await tap(faceButton(i));
+    assert.deepEqual(await evaluate('presses'), [4, 5, 8, ...mappingButtons]);
+});
+
+test('moving View preserves the shoulder and tool positions after saving and reloading', browserTestOptions, async t => {
+    const {evaluate, point, tap, resize, drag, reload} = await openFixture(t);
+    await resize(732, 360);
+    const view = faceButton(8);
+    const fixed = [faceButton(4), faceButton(5), '.layout-toggle', '.visibility-toggle'];
+    const before = await Promise.all(fixed.map(point));
+    const start = await point(view);
+    await tap('.layout-toggle');
+    await drag(view, 72, 20);
+    await tap('.layout-done');
+    assert.deepEqual(Object.keys((await evaluate(readStorage)).positions), ['button-8']);
+    await reload();
+    const moved = await point(view);
+    near(moved.x, start.x + 72, 'saved View x');
+    near(moved.y, start.y + 20, 'saved View y');
+    assert.deepEqual(await Promise.all(fixed.map(point)), before);
+    await tap(view);
+    assert.deepEqual(await evaluate('presses'), [8], 'View still reports its gamepad index');
+});
+
+test('face buttons move as one diamond and both pad sizes persist independently', browserTestOptions, async t => {
+    const {evaluate, point, tap, resize, drag, sliderEnd, reload} = await openFixture(t);
+    await resize(800, 400);
+    const points = () => Promise.all([0, 1, 2, 3].map(i => point(faceButton(i))));
+    const initial = await points();
+    const initialDpad = await point(dpad);
+    const initialFace = await point(face);
+    const initialLB = await point(faceButton(4));
+    assert.equal(await evaluate('document.querySelectorAll(".face-pad button[data-layout-id]").length'), 0);
+    await tap('.layout-toggle');
+    await drag(faceButton(0), -125, -24);
+    const moved = await points();
+    moved.forEach((p, i) => {
+        near(p.x, initial[i].x - 125, 'horizontal group drag on A');
+        near(p.y, initial[i].y - 24, 'vertical group drag on A');
+    });
+    await drag(face, 15, -8);
+    const fromCenter = await points();
+    fromCenter.forEach((p, i) => {
+        near(p.x, moved[i].x + 15, 'drag from the empty center');
+        near(p.y, moved[i].y - 8, 'drag from the empty center');
+    });
+    await drag(dpad, 75, -15);
+    await drag(faceButton(4), 28, 38);
+    near((await point(faceButton(4))).x, initialLB.x + 28, 'shoulder still moves independently');
+    near((await point(dpad)).x, initialDpad.x + 75, 'direction pad drag');
+
+    await sliderEnd(faceSize, -1);
+    await sliderEnd(dpadSize, 1);
+    near((await point(face)).width, .75 * initialFace.width, 'minimum face size');
+    near((await point(dpad)).width, 1.5 * initialDpad.width, 'maximum direction pad size');
+    await sliderEnd(faceSize, 1);
+    near((await point(face)).width, 1.5 * initialFace.width, 'face pad size');
+    near((await point(dpad)).width, 1.5 * initialDpad.width, 'direction pad unaffected');
+    await sliderEnd(dpadSize, -1);
+    near((await point(dpad)).width, .75 * initialDpad.width, 'direction pad size');
+    const scaledGroup = await point(face);
+    const scaled = await points();
+    scaled.forEach((p, i) => {
+        near(p.x - scaledGroup.x, 1.5 * (initial[i].x - initialFace.x), 'scaled diamond x offset');
+        near(p.y - scaledGroup.y, 1.5 * (initial[i].y - initialFace.y), 'scaled diamond y offset');
+        near(p.width, 1.5 * initial[i].width, 'scaled button hit area');
+    });
+
+    await sliderEnd(opacity, -1);
+    assert.deepEqual(await evaluate('presses'), []);
+    assert.equal(await evaluate(readStorage), null);
+    await tap('.layout-done');
+    const saved = await evaluate(readStorage);
+    assert.deepEqual(saved.sizes, {dpad: 75, facepad: 150});
+    assert.equal(saved.opacity, 0);
+    assert.deepEqual(Object.keys(saved.positions).sort(), ['button-4', 'dpad', 'facepad']);
+    for (const i of [0, 1, 2, 3, 12, 13, 14, 15]) await tap(faceButton(i));
+    assert.deepEqual(await evaluate('presses'), [0, 1, 2, 3, 12, 13, 14, 15]);
+    await tap('.layout-toggle');
+    await tap('.layout-reset');
+    await sliderEnd(opacity, 1);
+    assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), '100');
+    await tap('.layout-cancel');
+    assert.deepEqual(await evaluate(readStorage), saved);
+    near((await point(face)).width, scaledGroup.width, 'cancel restores size');
+
+    await reload();
+    near((await point(face)).x, scaledGroup.x, 'reloaded group position');
+    near((await point(face)).width, scaledGroup.width, 'reloaded group size');
+    await resize(584, 290);
+    for (const group of [face, dpad]) {
+        const p = await point(group);
+        assert.ok(p.x - p.width / 2 >= 0 && p.x + p.width / 2 <= 584);
+        assert.ok(p.y - p.width / 2 >= 0 && p.y + p.width / 2 <= 290);
+    }
+    await tap('.layout-toggle');
+    await tap('.layout-reset');
+    await tap('.layout-done');
+    await resize(800, 400);
+    assert.deepEqual(await evaluate(readStorage), {opacity: 65, positions: {}, sizes: {dpad: 100, facepad: 100}});
+    near((await point(faceButton(0))).x, initial[0].x, 'default face position');
+    near((await point(dpad)).width, initialDpad.width, 'default direction pad size');
+});
+
+test('old single-button positions become one movable face group after a hidden startup', browserTestOptions, async t => {
+    const {evaluate, point, resize, reload, tap} = await openFixture(t);
+    await resize(800, 400);
+    const priorFace = await point(face);
+    // Simulate a pre-grouping layout: A and Y had different saved shifts, and X/B stayed at default.
+    const old = await evaluate(`(() => {
+        const safe = document.querySelector('.layout-safe-area').getBoundingClientRect();
+        function shifted(index, dx, dy) {
+            const r = document.querySelector('[data-button="' + index + '"]').getBoundingClientRect();
+            return {x: (r.left + dx - safe.left) / (safe.width - r.width),
+                y: (r.top + dy - safe.top) / (safe.height - r.height)};
+        }
+        const positions = {'button-0': shifted(0, -90, -25), 'button-3': shifted(3, -150, -55),
+            'button-8': shifted(8, 12, 24)};
+        const legacy = {opacity: 44, positions};
+        localStorage.setItem('omori.touchLayout.v1', JSON.stringify(legacy));
+        localStorage.setItem('omori.touchControlsHidden', 'true');
+        return legacy;
+    })()`);
+    await reload();
+    assert.equal((await point(face)).width, 0);
+    await tap('.visibility-toggle');
+    const group = await point(face);
+    near(group.x, priorFace.x - 120, 'mean horizontal translation of saved face buttons');
+    near(group.y, priorFace.y - 40, 'mean vertical translation of saved face buttons');
+    assert.deepEqual(await evaluate(readStorage), old, 'loading alone does not overwrite user settings');
+    await tap('.layout-toggle');
+    await tap('.layout-done');
+    const saved = await evaluate(readStorage);
+    assert.equal(saved.opacity, 44);
+    assert.deepEqual(saved.sizes, {dpad: 100, facepad: 100});
+    assert.deepEqual(Object.keys(saved.positions).sort(), ['button-8', 'facepad']);
+    assert.deepEqual(saved.positions['button-8'], old.positions['button-8']);
+    await reload();
+    near((await point(face)).x, group.x, 'reopening does not reapply migration');
+});

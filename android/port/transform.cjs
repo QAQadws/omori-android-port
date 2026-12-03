@@ -21,7 +21,17 @@ exports.transform = function transform(relativePath, source) {
         // The late-game letter normally appears beside the desktop executable.
         return replaceRequired(source, 'var deskDir = `${base}`;', 'var deskDir = StorageManager.localFileDirectoryPath();');
     }
+    if (relativePath === 'js/plugins/Omori BASE.js') {
+        // Use the stock vendor icon table for browser, Android and touchscreen controllers.
+        return replaceRequired(source, 'let gamepads = navigator.getGamepads();',
+            'let gamepads = OmoriGamepad.getGamepads();');
+    }
     if (relativePath === 'js/plugins/Omori Main Menu - Scene Options.js') {
+        source = replaceRequired(source, 'let gamepad = navigator.getGamepads()[Input._lastGamepad];',
+            'let gamepad = OmoriGamepad.getGamepads()[Input._lastGamepad];');
+        // The desktop fullscreen workaround only applies to browser GamepadButton accessors.
+        source = replaceRequired(source, 'Object.defineProperty(button, "pressed", descriptor);',
+            'if (descriptor) Object.defineProperty(button, "pressed", descriptor);');
         // Accept B as a binding even for a tap shorter than one game frame.
         // A real keyboard Escape can still dismiss the prompt.
         return replaceRequired(source, "if (Input.isTriggered('cancel')) {",
