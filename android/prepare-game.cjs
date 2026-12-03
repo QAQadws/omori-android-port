@@ -50,8 +50,8 @@ function stage(source, relative) {
             .replace(/(<meta name="viewport" content=")[^"]+/, '$1width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no')
             .replace('</head>', '    <link rel="stylesheet" href="port/controls.css">\n</head>')
             .replace(/(\s*<script[^>]*src="js\/libs\/pixi.js")/, '\n    <script src="port/runtime.js"></script>$1')
-            .replace(/(\s*<script[^>]*src="js\/main.js")/, '\n    <script src="port/controls.js"></script>$1');
-        for (const needed of ['port/runtime.js', 'port/controls.js', 'viewport-fit=cover']) {
+            .replace(/(\s*<script[^>]*src="js\/main.js")/, '\n    <script src="port/gamepad.js"></script>\n    <script src="port/controls.js"></script>$1');
+        for (const needed of ['port/runtime.js', 'port/gamepad.js', 'port/controls.js', 'viewport-fit=cover']) {
             if (!mobile.includes(needed)) throw new Error('Cannot adapt index.html: ' + needed);
         }
         writeText(target, mobile);
@@ -69,7 +69,7 @@ for (const [directory, types] of Object.entries(extensions)) {
     });
 }
 stage(path.join(project, 'index.html'), 'index.html');
-for (const name of ['runtime.js', 'controls.js', 'controls.css']) {
+for (const name of ['runtime.js', 'gamepad.js', 'controls.js', 'controls.css']) {
     stage(path.join(__dirname, 'port', name), 'port/' + name);
 }
 // Drop removed or renamed assets from earlier builds so the lookup index matches the APK.

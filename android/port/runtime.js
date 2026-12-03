@@ -121,6 +121,7 @@
     }
 
     function start() {
+        OmoriGamepad.install();
         AudioManager.audioFileExt = () => '.ogg';
         Game_Interpreter.prototype.videoFileExt = () => '.webm';
         SceneManager.terminate = () => host.finishGame();

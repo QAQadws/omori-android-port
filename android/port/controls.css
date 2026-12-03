@@ -1,11 +1,15 @@
+/* The outlines are visual; the surrounding buttons keep their full thumb targets. */
 #omori-controls {
-    --key: 44px;
-    --key: clamp(38px, 11.5vmin, 54px);
-    --gap: 3px;
-    --left: max(6px, env(safe-area-inset-left));
-    --right: max(6px, env(safe-area-inset-right));
-    --top: max(8px, env(safe-area-inset-top));
-    --bottom: max(14px, env(safe-area-inset-bottom));
+    --diameter: clamp(124px, min(39vmin, 19vw), 178px);
+    --button: clamp(48px, 14vmin, 66px);
+    --edge: clamp(9px, 2.1vw, 34px);
+    --left: max(var(--edge), env(safe-area-inset-left, 0px));
+    --right: max(var(--edge), env(safe-area-inset-right, 0px));
+    --bottom: max(clamp(14px, 6.5vmin, 44px), env(safe-area-inset-bottom, 0px));
+    --top: max(clamp(4px, 3vmin, 26px), env(safe-area-inset-top, 0px));
+    --surface: #0c0c0c;
+    --line: #71716e;
+    --ink: #e6e5e1;
     position: fixed;
     inset: 0;
     z-index: 100;
@@ -13,78 +17,159 @@
     user-select: none;
     -webkit-user-select: none;
     -webkit-tap-highlight-color: transparent;
-    font: 600 16px/1 system-ui, sans-serif;
+    font-family: Roboto, system-ui, sans-serif;
 }
-
-#omori-controls > div {
-    position: absolute;
-    display: grid;
-    gap: var(--gap);
-    pointer-events: auto;
-    touch-action: none;
-}
-
+#omori-controls > div { position: absolute; }
 #omori-controls button {
     appearance: none;
-    box-sizing: border-box;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    width: var(--key);
-    height: var(--key);
-    margin: 0;
+    border: 0;
     padding: 0;
-    border: 1px solid #797979;
-    border-radius: 8px;
-    background: #1c1c1c;
-    color: #efefef;
+    background: transparent;
+    color: var(--ink);
+    touch-action: none;
     font: inherit;
+    pointer-events: auto;
+}
+#omori-controls .shoulders button[hidden] { display: none; }
+#omori-controls .cap {
+    display: grid;
+    place-items: center;
+    box-sizing: border-box;
+    pointer-events: none;
+}
+#omori-controls button:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+
+#omori-controls .direction-pad, #omori-controls .face-pad {
+    bottom: var(--bottom);
+    width: var(--diameter);
+    height: var(--diameter);
     touch-action: none;
 }
-
-#omori-controls small {
-    margin-top: 3px;
-    font: 500 10px/1 system-ui, sans-serif;
-    white-space: nowrap;
+#omori-controls .direction-pad { left: var(--left); pointer-events: auto; }
+#omori-controls .face-pad { right: var(--right); }
+#omori-controls .direction-pad button, #omori-controls .face-pad button {
+    position: absolute;
+    z-index: 1;
+    width: var(--button);
+    height: var(--button);
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
 }
+#omori-controls [data-button="12"], #omori-controls [data-button="3"] { left: 50%; top: 0; transform: translateX(-50%); }
+#omori-controls [data-button="13"], #omori-controls [data-button="0"] { left: 50%; bottom: 0; transform: translateX(-50%); }
+#omori-controls [data-button="14"], #omori-controls [data-button="2"] { top: 50%; left: 0; transform: translateY(-50%); }
+#omori-controls [data-button="15"], #omori-controls [data-button="1"] { top: 50%; right: 0; transform: translateY(-50%); }
 
-#omori-controls button.held {
-    background: #eee;
-    color: #111;
-    border-color: #fff;
+/* A single ink outline joins the four directions. */
+#omori-controls .direction-pad::before, #omori-controls .direction-pad::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    inset: 4px;
+    --near: calc(34% + var(--stroke));
+    --far: calc(66% - var(--stroke));
+    --end: calc(100% - var(--stroke));
+    clip-path: polygon(var(--near) var(--stroke), var(--far) var(--stroke),
+        var(--far) var(--near), var(--end) var(--near), var(--end) var(--far),
+        var(--far) var(--far), var(--far) var(--end), var(--near) var(--end),
+        var(--near) var(--far), var(--stroke) var(--far), var(--stroke) var(--near),
+        var(--near) var(--near));
 }
-
-#omori-controls .direction-pad {
-    left: var(--left);
-    bottom: var(--bottom);
-    grid-template: repeat(3, var(--key)) / repeat(3, var(--key));
+#omori-controls .direction-pad::before { --stroke: 0px; background: var(--line); }
+#omori-controls .direction-pad::after { --stroke: 1.25px; background: var(--surface); }
+#omori-controls .direction-pad .cap { width: 56%; height: 56%; border-radius: 50%; }
+#omori-controls .arrow {
+    width: 8px;
+    height: 8px;
+    box-sizing: border-box;
+    border-top: 2px solid currentColor;
+    border-right: 2px solid currentColor;
+    transform: rotate(-45deg);
 }
+#omori-controls [data-button="13"] .arrow { transform: rotate(135deg); }
+#omori-controls [data-button="14"] .arrow { transform: rotate(-135deg); }
+#omori-controls [data-button="15"] .arrow { transform: rotate(45deg); }
 
-#omori-controls [data-action="up"]    { grid-area: 1 / 2; }
-#omori-controls [data-action="left"]  { grid-area: 2 / 1; }
-#omori-controls [data-action="right"] { grid-area: 2 / 3; }
-#omori-controls [data-action="down"]  { grid-area: 3 / 2; }
-
-#omori-controls .action-pad {
-    right: var(--right);
-    bottom: var(--bottom);
-    grid-template-columns: repeat(2, auto);
+#omori-controls .face-pad .cap {
+    position: absolute;
+    inset: 4px;
+    border: 1.25px solid var(--line);
+    border-radius: 50%;
+    background: var(--surface);
+    font-size: clamp(18px, 5vmin, 25px);
+    font-weight: 550;
+    line-height: 1;
 }
+#omori-controls [data-button="0"] { --ink: #c6ddbe; }
+#omori-controls [data-button="1"] { --ink: #e7c2bc; }
+#omori-controls [data-button="2"] { --ink: #bfd5e7; }
+#omori-controls [data-button="3"] { --ink: #e4d5b2; }
 
-#omori-controls .action-pad button {
-    width: calc(var(--key) * 1.28);
-    height: calc(var(--key) * 1.18);
-    border-radius: 12px;
-}
-
-#omori-controls [data-action="ok"] { border: 2px solid #dadada; }
-
-#omori-controls .left-shoulder,
-#omori-controls .right-shoulder {
+#omori-controls .shoulders {
     top: var(--top);
-    grid-template-columns: auto auto;
+    width: var(--diameter);
+    display: flex;
+    flex-wrap: wrap;
+    align-content: flex-start;
+    gap: 0 3px;
 }
-
-#omori-controls .left-shoulder  { left: var(--left); }
-#omori-controls .right-shoulder { right: var(--right); }
+#omori-controls .left-shoulder { left: var(--left); }
+#omori-controls .right-shoulder { right: var(--right); flex-direction: row-reverse; }
+#omori-controls .shoulders button {
+    min-width: 48px;
+    min-height: 48px;
+    display: grid;
+    place-items: center;
+}
+#omori-controls .shoulders .cap {
+    min-width: 36px;
+    height: 23px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: var(--surface);
+    font-size: 12px;
+    line-height: 1;
+    font-weight: 550;
+    letter-spacing: .03em;
+}
+#omori-controls [data-button="4"] .cap, #omori-controls [data-button="5"] .cap {
+    min-width: clamp(50px, 13vmin, 65px);
+}
+#omori-controls .view-icon {
+    position: relative;
+    box-sizing: border-box;
+    width: 10px;
+    height: 7px;
+    margin: 3px 0 0 3px;
+    border: 1.25px solid currentColor;
+}
+#omori-controls .view-icon::before {
+    position: absolute;
+    content: '';
+    width: 8px;
+    height: 5px;
+    top: -4px;
+    left: -4px;
+    border-left: 1.25px solid currentColor;
+    border-top: 1.25px solid currentColor;
+}
+#omori-controls .menu-icon {
+    position: relative;
+    width: 12px;
+    height: 7px;
+    border-block: 1px solid currentColor;
+}
+#omori-controls .menu-icon::after {
+    content: '';
+    position: absolute;
+    top: 3px;
+    inset-inline: 0;
+    border-top: 1px solid currentColor;
+}
+#omori-controls button.is-down .cap {
+    color: #111;
+    background: var(--ink);
+    border-color: var(--ink);
+}
