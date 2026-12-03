@@ -169,6 +169,48 @@ test('short landscape viewports keep both pads, the header and layout actions re
     assert.deepEqual(await Promise.all([point(face), point(dpad)]), original);
 });
 
+test('compact touch layout keeps enlarged pads and all remapping keys independently reachable', browserTestOptions, async t => {
+    const {evaluate, point, resize, sliderEnd, tap} = await openFixture(t);
+    await resize(800, 400);
+    await tap('.layout-toggle');
+    await sliderEnd(faceSize, 1);
+    await sliderEnd(dpadSize, 1);
+    await tap('.layout-done');
+    const saved = await evaluate(readStorage);
+    const original = await Promise.all([point(face), point(dpad)]);
+    assert.deepEqual(saved.sizes, {dpad: 150, facepad: 150});
+
+    for (const [width, height, remapping] of [[320, 145, false], [400, 160, true], [360, 150, true], [320, 145, true]]) {
+        await resize(width, height);
+        await evaluate('OmoriControls.setRemapping(' + remapping + '); presses.length = 0');
+        const indices = [3, 12, 0, 1, 2, 13, 14, 15, 4, 5, 8];
+        if (remapping) indices.push(6, 7, 9, 10, 16, 17, 18);
+        for (const index of indices) await tap(faceButton(index));
+        assert.deepEqual(await evaluate('presses'), indices, 'touch indices at ' + width + '×' + height);
+
+        const selectors = [face, dpad, '.control-tools', ...indices.slice(8).map(faceButton)];
+        const bounds = await Promise.all(selectors.map(point));
+        for (const [i, control] of bounds.entries()) {
+            assert.ok(control.x - control.width / 2 >= 0 && control.x + control.width / 2 <= width &&
+                control.y - control.height / 2 >= 0 && control.y + control.height / 2 <= height, selectors[i] + ' fits');
+            for (const other of bounds.slice(i + 1)) {
+                assert.ok(Math.abs(control.x - other.x) >= (control.width + other.width) / 2 - .1 ||
+                    Math.abs(control.y - other.y) >= (control.height + other.height) / 2 - .1, selectors[i] + ' does not overlap');
+            }
+        }
+
+        const eye = await point('.visibility-toggle');
+        await tap('.visibility-toggle');
+        assert.equal((await point(face)).width, 0);
+        assert.deepEqual(await point('.visibility-toggle'), eye, 'hide keeps reveal under the same finger');
+        await tap('.visibility-toggle');
+        assert.deepEqual(await evaluate(readStorage), saved);
+    }
+    await evaluate('OmoriControls.setRemapping(false)');
+    await resize(800, 400);
+    assert.deepEqual(await Promise.all([point(face), point(dpad)]), original);
+});
+
 test('custom shoulder positions stay independently tappable when a short viewport compresses them', browserTestOptions, async t => {
     const {evaluate, point, resize, tap, drag, reload} = await openFixture(t);
     const shoulder = faceButton(4), view = faceButton(8);

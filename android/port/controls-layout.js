@@ -158,15 +158,20 @@
             const area = safe.getBoundingClientRect();
             const box = el.getBoundingClientRect();
             return {left: area.left, top: area.top, width: box.width, height: box.height,
-                dx: Math.max(0, area.width - box.width), dy: Math.max(0, area.height - box.height)};
+                dx: Math.max(0, area.width - box.width), dy: Math.max(0, area.height - box.height),
+                fits: box.width <= area.width && box.height <= area.height};
+        }
+
+        function clearOf(x, y, width, height, rect) {
+            return x + width <= rect.left || x >= rect.right || y + height <= rect.top || y >= rect.bottom;
         }
 
         function fit(x, y, area, reserved) {
+            if (!area.fits) return;
             const right = area.left + area.dx, bottom = area.top + area.dy;
             x = clamp(x, area.left, right);
             y = clamp(y, area.top, bottom);
-            const available = (px, py) => reserved.every(rect => px + area.width <= rect.left ||
-                px >= rect.right || py + area.height <= rect.top || py >= rect.bottom);
+            const available = (px, py) => reserved.every(rect => clearOf(px, py, area.width, area.height, rect));
             if (available(x, y)) return {x, y};
             // Every nearest free position uses the intended coordinate or an
             // obstacle edge on each axis. Combining both axes also finds gaps
@@ -260,20 +265,24 @@
             return {el, area, point};
         }
 
-        function updatePositions() {
+        function positionControls(bounds) {
             const moved = [];
             for (const [id, el] of targets) {
                 if (groupIds.includes(id)) continue;
                 const placement = preparePosition(id, el);
                 if (placement) moved.push(placement);
             }
-            if (root.classList.contains('is-collapsed')) return;
             const reserved = [tools.getBoundingClientRect(), ...Array.from(
                 root.querySelectorAll('.shoulders button:not([hidden]):not(.is-positioned)'), el => el.getBoundingClientRect())];
+            for (const [index, rect] of reserved.entries()) {
+                if (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom ||
+                    !reserved.slice(0, index).every(other => clearOf(rect.left, rect.top, rect.width, rect.height, other))) return false;
+            }
             // Resolve compressed positions for this viewport without rewriting the saved layout.
             for (const {el, area, point} of moved) {
                 const available = fit(point.x, point.y, area, reserved);
-                if (available) place(el, available);
+                if (!available) return false;
+                place(el, available);
                 reserved.push(el.getBoundingClientRect());
             }
             for (const id of groupIds) {
@@ -282,6 +291,7 @@
                 resetPosition(el);
                 // On narrow viewports, preserve the saved size by shifting first.
                 // Reduce it only when neither the default nor a moved pad fits.
+                let found = false;
                 for (const scale of [1, .85, .7, .55, .4]) {
                     el.style.setProperty('--pad-scale', String(current.sizes[id] / 100 * scale));
                     const box = el.getBoundingClientRect();
@@ -292,9 +302,49 @@
                     if (!point) continue;
                     if (pos || point.x !== box.left || point.y !== box.top) place(el, point);
                     reserved.push(el.getBoundingClientRect());
+                    found = true;
                     break;
                 }
+                if (!found) return false;
             }
+            return true;
+        }
+
+        function sizeCompactLayout(bounds) {
+            const halfWidth = Math.min(innerWidth / 2 - bounds.left, bounds.right - innerWidth / 2);
+            // Four columns per side fit both rows of the expanded remapping header.
+            // Leave room below those rows for one pad per side at the largest setting.
+            const cell = Math.max(0, Math.floor(Math.min(halfWidth / 4, bounds.height / 4, 40)));
+            const diameter = Math.max(0, Math.floor(Math.min(halfWidth, bounds.height - 2 * cell - 2)));
+            root.style.setProperty('--header-touch-size', cell + 'px');
+            root.style.setProperty('--compact-pad-diameter', diameter * 100 / lastSize + 'px');
+            root.style.setProperty('--compact-top', bounds.top + 'px');
+            root.style.setProperty('--compact-right', innerWidth - bounds.right + 'px');
+            root.style.setProperty('--compact-bottom', innerHeight - bounds.bottom + 'px');
+            root.style.setProperty('--compact-left', bounds.left + 'px');
+        }
+
+        function updatePositions() {
+            const bounds = safe.getBoundingClientRect();
+            if (root.classList.contains('is-collapsed')) {
+                // Keep the reveal button at the same coordinate when hiding the overlay.
+                if (root.classList.contains('is-compact-layout')) sizeCompactLayout(bounds);
+                return;
+            }
+            root.classList.remove('is-compact-layout');
+            root.style.removeProperty('--header-touch-size');
+            if (positionControls(bounds)) return;
+
+            sizeCompactLayout(bounds);
+            root.classList.add('is-compact-layout');
+            if (positionControls(bounds)) return;
+
+            // The compact corners always fit. Use them if custom positions still
+            // block a control, keeping the saved layout for larger viewports.
+            for (const el of targets.values()) resetPosition(el);
+            for (const spacer of spacers.values()) spacer.remove();
+            spacers.clear();
+            for (const id of groupIds) applySize(id);
         }
 
         function refresh() {

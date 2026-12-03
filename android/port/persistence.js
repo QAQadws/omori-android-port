@@ -308,8 +308,24 @@
         };
     }
 
+    function hasNewerOrdinarySave() {
+        // If a checkpoint could not be retired, keep later manual progress accessible.
+        const checkpointTime = OmoriHost.saveModified(StorageManager.localFilePath(44));
+        if (checkpointTime <= 0) return false;
+        for (let id = 1; id <= DataManager.maxSavefiles(); id++) {
+            if (OmoriHost.saveModified(StorageManager.localFilePath(id)) <= checkpointTime) continue;
+            try {
+                validateSave(JsonEx.parse(StorageManager.load(id)));
+                return true;
+            } catch (error) {
+                console.warn('Could not verify the newer save ' + id, error);
+            }
+        }
+        return false;
+    }
+
     function resumeHangmanCheckpoint(boot) {
-        if (!StorageManager.exists(44)) return;
+        if (!StorageManager.exists(44) || hasNewerOrdinarySave()) return;
         const restore = captureSession();
         const frameCount = Graphics.frameCount;
         if (!DataManager.loadGame(44)) return;
@@ -328,6 +344,29 @@
             boot._loadSuccess = true;
         } catch (error) {
             abandonCheckpoint(SceneManager, error);
+        }
+    }
+
+    function consumeHangmanCheckpoint() {
+        let removalError;
+        try {
+            StorageManager.remove(44);
+        } catch (error) {
+            removalError = error;
+        }
+        if (!StorageManager.exists(44)) return;
+
+        // Retire the active path atomically even if unlink failed. Boot only
+        // looks at the active slot, so cleanup of the retired file can fail safely.
+        const activePath = StorageManager.localFilePath(44);
+        const retiredPath = activePath + '.consumed';
+        if (!OmoriHost.renameSave(activePath, retiredPath)) {
+            throw removalError || new Error('Could not consume the Hangman checkpoint');
+        }
+        try {
+            OmoriHost.removeSave(retiredPath);
+        } catch (error) {
+            console.warn('Could not remove the retired Hangman checkpoint', error);
         }
     }
 
@@ -375,14 +414,12 @@
             startMap.call(this);
             if (ordinaryLoad && ordinaryLoad.target === this) ordinaryLoad = undefined;
             if (checkpoint && checkpoint.scene === this) {
+                // Leave recovery active until the slot is consumed. If storage
+                // prevents that, the existing boot recovery returns to title.
+                consumeHangmanCheckpoint();
                 // Clock time spent booting or loading the map is not resumed playtime.
                 Playtime_Manager.clear();
                 checkpoint = undefined;
-                try {
-                    StorageManager.remove(44);
-                } catch (error) {
-                    console.warn('Could not remove the consumed Hangman checkpoint', error);
-                }
             }
         };
 

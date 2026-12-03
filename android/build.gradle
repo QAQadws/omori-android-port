@@ -26,8 +26,8 @@ android {
         applicationId 'local.omori.port'
         minSdk 26
         targetSdk 35
-        versionCode 13
-        versionName '1.0.8-android.13'
+        versionCode 14
+        versionName '1.0.8-android.14'
     }
     sourceSets.main {
         assets.srcDir(generatedGame.map { it.dir('assets') })

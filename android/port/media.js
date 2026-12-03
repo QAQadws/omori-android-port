@@ -59,21 +59,37 @@
             onLoad.call(this);
             AudioManager._cache.truncateCache();
         };
-        for (const method of ['stopBgm', 'stopBgs', 'stopMe']) {
-            const stop = AudioManager[method];
-            AudioManager[method] = function () {
-                const bgm = method === 'stopBgm' ? this._bgmBuffer : null;
+        function isPending(buffer) {
+            return buffer instanceof WebAudio && !buffer.isReady();
+        }
+
+        function cancelPending(cache, buffer) {
+            if (!isPending(buffer)) return;
+            const item = Object.values(cache._items).find(entry => entry.buffer === buffer);
+            if (item && (item.reservationId || Object.values(cache._containers)
+                .some(keys => keys.includes(item.key)))) return;
+            if (item) cache.releaseItem(item.key);
+            buffer._cancelLoad();
+        }
+
+        for (const channel of ['Bgm', 'Bgs', 'Me']) {
+            const slot = '_' + channel.toLowerCase() + 'Buffer';
+            const stopMethod = 'stop' + channel;
+            const stop = AudioManager[stopMethod];
+            AudioManager[stopMethod] = function () {
+                const buffer = this[slot];
                 stop.apply(this, arguments);
-                if (bgm instanceof WebAudio && !bgm.isReady()) {
-                    const item = Object.values(this._cache._items).find(item => item.buffer === bgm);
-                    const reserved = item && (item.reservationId || Object.values(this._cache._containers)
-                        .some(keys => keys.includes(item.key)));
-                    if (!reserved) {
-                        if (item) this._cache.releaseItem(item.key);
-                        bgm._cancelLoad();
-                    }
-                }
+                cancelPending(this._cache, buffer);
                 this._cache.truncateCache();
+            };
+
+            const fadeMethod = 'fadeOut' + channel;
+            const fade = AudioManager[fadeMethod];
+            AudioManager[fadeMethod] = function (duration) {
+                const buffer = this[slot];
+                fade.call(this, duration);
+                // A pending buffer has no sound to fade. Retire it just like an explicit stop.
+                if (isPending(buffer)) this[stopMethod]();
             };
         }
     }

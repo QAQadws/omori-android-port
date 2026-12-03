@@ -120,8 +120,9 @@ function game(audioGlobals = {}) {
     if (audioGlobals.AudioManager) {
         if (audioGlobals.XMLHttpRequest) {
             vm.runInContext(methods(core, 'function WebAudio() {', 'function Html5Audio() {'), context);
-            vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.updateBgmParameters ='), context);
-            vm.runInContext(methods(managers, 'AudioManager.updateCurrentBgm =', 'AudioManager.fadeOutBgm ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.playSe ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.updateBufferParameters =', 'AudioManager.audioFileExt ='), context);
+            vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command249 ='), context);
         }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
         vm.runInContext(methods(core, 'WebAudio.prototype._onLoad =', 'WebAudio.prototype._readLoopComments ='), context);
@@ -310,11 +311,15 @@ test('leaving a scene cancels the retry of its required movie, even before a spr
     assert.equal(player.isReady(), true);
 });
 
+function mapEventList(mapName, eventId, page) {
+    const map = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data', mapName), 'utf8'));
+    return map.events[eventId].pages[page].list;
+}
+
 function whiteSpaceEvent(mapName, eventId, page) {
     const fixture = game();
     const {context, Game_Interpreter, Graphics, SceneManager} = fixture;
-    const map = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data', mapName), 'utf8'));
-    const list = map.events[eventId].pages[page].list;
+    const list = mapEventList(mapName, eventId, page);
     const tints = [];
     Graphics.frameCount = 0;
     SceneManager.isSceneChanging = () => false;
@@ -538,7 +543,7 @@ function audioEngine() {
         abort() { this.aborted = true; this.onerror(); }
         respond(status) { this.status = status; this.response = new ArrayBuffer(16); this.onload(); }
     }
-    const AudioManager = {_path: 'audio/', audioFileExt: () => '.ogg', updateBgmParameters() {}, stopBgs() {}, stopMe() {}};
+    const AudioManager = {_path: 'audio/', audioFileExt: () => '.ogg', _bgmVolume: 100, _bgsVolume: 100, _meVolume: 100};
     const fixture = game({AudioManager, XMLHttpRequest, Decrypter: {hasEncryptedAudio: false},
         Aetherflow: {Param: {AudioCacheSize: 20_000_000}}, Utils: {generateRuntimeId: () => 1}});
     const {WebAudio, audio} = fixture;
@@ -630,6 +635,108 @@ test('retiring a queued BGM failure preserves the loading error and Retry for a 
     assert.equal(AudioManager.isReady(), true);
     assert.equal(ResourceHandler.exists(), false);
     assert.equal(SceneManager.stopped, false);
+});
+
+test('the Fear of Heights event stops an unfinished ambience request before it can retry', () => {
+    const {AudioManager, Game_Interpreter, requests, scheduled, ResourceHandler, SceneManager} = audioEngine();
+    const list = mapEventList('Map322.json', 13, 4);
+    const interpreter = new Game_Interpreter();
+    for (const command of list.slice(6, 8)) {
+        assert.equal(command.code, 245);
+        interpreter._params = command.parameters;
+        interpreter.command245();
+    }
+
+    const obsolete = requests[0];
+    assert.equal(obsolete.url, 'audio/bgs/AMB_sub_bass.ogg');
+    assert.equal(obsolete.aborted, true);
+    obsolete.respond(404);
+    assert.equal(requests.length, 1);
+    assert.equal(scheduled.length, 0);
+    assert.equal(AudioManager._currentBgs.name, '');
+    assert.equal(AudioManager._bgsBuffer, null);
+    assert.equal(AudioManager._cache.get(obsolete.url), null);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.notEqual(SceneManager.stopped, true);
+});
+
+test('the Descent event discards a pending track on fade but keeps the audible fade for a ready track', () => {
+    const {AudioManager, Game_Interpreter, audio, requests, decoding, pcm, scheduled, ResourceHandler} = audioEngine();
+    const list = mapEventList('Map148.json', 1, 1);
+    const interpreter = new Game_Interpreter();
+    const play = list[4];
+    const fade = list[12];
+    assert.equal(play.code, 241);
+    assert.equal(fade.code, 242);
+
+    interpreter._params = play.parameters;
+    interpreter.command241();
+    const pending = AudioManager._bgmBuffer;
+    assert.equal(requests[0].url, 'audio/bgm/xx_ambient_loop.ogg');
+    requests[0].respond(404);
+    assert.equal(scheduled.length, 1);
+    interpreter._params = fade.parameters;
+    interpreter.command242();
+    assert.equal(scheduled.length, 0);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(AudioManager._bgmBuffer, null);
+    assert.equal(AudioManager._currentBgm, null);
+    assert.equal(AudioManager.isReady(), true);
+
+    interpreter._params = play.parameters;
+    interpreter.command241();
+    const ready = AudioManager._bgmBuffer;
+    assert.notEqual(ready, pending);
+    requests[1].respond(200);
+    decoding.shift().done(pcm);
+    audio.currentTime = 10;
+    const ramp = [];
+    ready._gainNode = {gain: {
+        setValueAtTime() {},
+        linearRampToValueAtTime: (value, time) => ramp.push([value, time])
+    }};
+    interpreter._params = fade.parameters;
+    interpreter.command242();
+    assert.deepEqual(ramp, [[0, audio.currentTime + fade.parameters[0]]]);
+    assert.equal(AudioManager._bgmBuffer, ready);
+    assert.equal(AudioManager._currentBgm, null);
+    assert.equal(ready.isPlaying(), true);
+    assert.equal(AudioManager._cache.get(requests[1].url), ready);
+});
+
+test('a faded ambience keeps a required preload while a discarded ME resumes the current music', () => {
+    const {AudioManager, play, requests, decoding, pcm, scheduled, ResourceHandler, Graphics, failThroughBackoff} =
+        audioEngine();
+    const reserved = AudioManager.reserveBgs('reserved_ambience');
+    AudioManager.playBgs({name: 'reserved_ambience'});
+    failThroughBackoff();
+    assert.equal(Graphics.loadingError, 'audio/bgs/reserved_ambience.ogg');
+    AudioManager.fadeOutBgs(2);
+    assert.equal(AudioManager._bgsBuffer, null);
+    assert.equal(AudioManager._cache.get('audio/bgs/reserved_ambience.ogg'), reserved);
+    assert.equal(ResourceHandler.exists(), true);
+    ResourceHandler.retry();
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(reserved.isReady(), true);
+    assert.equal(reserved.isPlaying(), false);
+
+    const bgm = play('current');
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(bgm.isPlaying(), true);
+    AudioManager.playMe({name: 'abandoned'});
+    assert.equal(bgm.isPlaying(), false);
+    requests.at(-1).respond(404);
+    assert.equal(scheduled.length, 1);
+    AudioManager.fadeOutMe(2);
+    assert.equal(AudioManager._meBuffer, null);
+    assert.equal(AudioManager._cache.get('audio/me/abandoned.ogg'), null);
+    assert.equal(scheduled.length, 0);
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(bgm.isPlaying(), true);
 });
 
 test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {

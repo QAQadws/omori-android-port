@@ -15,8 +15,8 @@ function slotPreview(faceName = '01_OMORI_BATTLE', timestamp = 100) {
         actorData: {name: 'OMORI', level: 1, faceName, faceIndex: 0}};
 }
 
-function fixture() {
-    const files = new Map(), times = new Map();
+function fixture(files = new Map()) {
+    const times = new Map();
     let full = false;
     const ctx = vm.createContext({
         console: {warn() {}}, Scene_Map: class { start() {} detachReservation() {this.released = true;} },
@@ -125,7 +125,7 @@ test('failing to load a damaged slot preserves the session that opened Continue'
 });
 
 test('MV and OMORI restore playable slots, reject damaged game objects and preserve quest data on failure', () => {
-    const {ctx, read, files, set} = fixture();
+    const {ctx, read, files, set, times} = fixture();
     ctx.$dataSystem = JSON.parse(source('data/System.json'));
     ctx.PluginManager = {parameters: () => ({})};
     ctx.Utils = {isOptionValid: () => false};
@@ -250,6 +250,39 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.SceneManager._nextScene.start();
     assert.ok(!files.has(44));
     assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
+
+    // Equal modification times and a corrupt newer file must leave the valid checkpoint available.
+    set(44, saved);
+    times.set(44, 200);
+    times.set(1, 200);
+    set(2, '{');
+    times.set(2, 201);
+    const liveParty = ctx.$gameParty;
+    new ctx.Scene_Boot().start();
+    assert.equal(target, ctx.Scene_Map);
+    assert.ok(files.has(44));
+    ctx.StorageManager.remove = () => { throw Error('read-only save directory'); };
+    ctx.OmoriHost.renameSave = () => false;
+    ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    assert.throws(() => ctx.SceneManager._scene.start(), error => {
+        assert.match(error.message, /read-only save directory/);
+        ctx.SceneManager.catchException(error);
+        return true;
+    });
+    assert.equal(target, ctx.Scene_OmoriTitleScreen);
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(ctx.StorageManager.load(44), saved);
+
+    // When ordinary writes work again, let a later successful save take precedence.
+    read('$gameVariables.setValue(16, 7);');
+    const latest = read('JsonEx.stringify(DataManager.makeSaveContents())');
+    set(1, latest);
+    times.set(1, 202);
+    new ctx.Scene_Boot().start();
+    assert.equal(target, 'title');
+    assert.equal(ctx.StorageManager.load(44), saved);
+    assert.equal(ctx.StorageManager.load(1), latest);
 });
 
 test('ordinary loads can recover in the file menu after either late loading phase fails', () => {
@@ -610,6 +643,49 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
     assert.equal(ctx.$gameSystem._playtime, 2050);
     assert.equal(ctx.Playtime_Manager.accumulator, 3300);
+});
+
+test('a checkpoint retired after unlink fails stays consumed on relaunch, even if cleanup also fails', () => {
+    const files = new Map([[44, 'original checkpoint']]);
+    const retiredPath = 'save/44.consumed';
+    const boot = {fadeOutAll() {}};
+    function open() {
+        const {ctx} = fixture(files);
+        Object.assign(ctx, {$gameSystem: {versionId: () => 3}, $dataSystem: {versionId: 3}, Graphics: {}});
+        ctx.SceneManager.goto = scene => {ctx.SceneManager._nextScene = new scene();};
+        ctx.SceneManager.goto(ctx.Scene_OmoriTitleScreen);
+        ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
+        return ctx;
+    }
+
+    const first = open();
+    first.StorageManager.remove = () => { throw Error('unlink failed'); };
+    first.OmoriHost.renameSave = (from, to) => {
+        assert.equal(from, 'save/44');
+        assert.equal(to, retiredPath);
+        files.set(to, files.get(44));
+        return files.delete(44);
+    };
+    first.OmoriHost.removeSave = file => {
+        assert.equal(file, retiredPath);
+        return false;
+    };
+    first.OmoriPersistence.resumeHangmanCheckpoint(boot);
+    assert.ok(first.SceneManager._nextScene instanceof first.Scene_Map);
+    assert.equal(files.get(44), 'original checkpoint');
+    first.SceneManager._nextScene.start();
+    assert.equal(files.has(44), false);
+    assert.equal(files.get(retiredPath), 'original checkpoint');
+
+    const restarted = open();
+    restarted.OmoriPersistence.resumeHangmanCheckpoint(boot);
+    assert.ok(restarted.SceneManager._nextScene instanceof restarted.Scene_OmoriTitleScreen);
+    files.set(44, 'fresh checkpoint');
+    restarted.StorageManager.remove = id => files.delete(id);
+    restarted.OmoriPersistence.resumeHangmanCheckpoint(boot);
+    assert.ok(restarted.SceneManager._nextScene instanceof restarted.Scene_Map);
+    restarted.SceneManager._nextScene.start();
+    assert.equal(files.has(44), false);
 });
 
 test('checkpoint files never select an ordinary slot or publish menu metadata', () => {
