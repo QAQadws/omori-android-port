@@ -252,8 +252,8 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
 
     new ctx.Scene_Boot().start();
     const loading = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
-    assert.equal(ctx.OmoriPersistence.failCheckpointMap(partial, Error('obsolete map request')), false);
-    assert.equal(ctx.OmoriPersistence.failCheckpointMap(loading, Error('could not read checkpoint map')), true);
+    assert.equal(ctx.OmoriPersistence.failSaveMap(partial, Error('obsolete map request')), false);
+    assert.equal(ctx.OmoriPersistence.failSaveMap(loading, Error('could not read checkpoint map')), true);
     assert.equal(target, ctx.Scene_OmoriTitleScreen);
     assert.equal(loading.released, true);
     assert.equal(ctx.$gameParty, previous);
@@ -311,7 +311,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     assert.equal(target, ctx.Scene_Map);
 });
 
-test('ordinary loads can recover in the file menu after either late loading phase fails', () => {
+test('ordinary loads restore the previous session and file menu on setup or map retry failure', () => {
     const {ctx, read, files} = fixture();
     const liveParty = {}, liveMap = {}, liveTiles = {}, work = [];
     const controls = {followerControl: true, followerControlId: 2, followerStop: true, followerCollision: true};
@@ -381,7 +381,8 @@ test('ordinary loads can recover in the file menu after either late loading phas
     ctx.SceneManager._stack = [];
     ctx.$dataMap = {};
     ctx.DataManager._tempTiledData = {};
-    ctx.SceneManager.catchException(Error('map init'));
+    assert.equal(ctx.OmoriPersistence.failSaveMap(menu, Error('obsolete map request')), false);
+    assert.equal(ctx.OmoriPersistence.failSaveMap(brokenMapScene, Error('map retries exhausted')), true);
     assert.equal(brokenMapScene.released, true);
     assert.equal(ctx.SceneManager._scene, null);
     assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);

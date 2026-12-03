@@ -14,7 +14,7 @@
     let fullscreen;
 
     function isWindowActive() { return windowActive && !document.hidden; }
-    function isPaused() { return !isWindowActive() || editing; }
+    function isPaused() { return !isWindowActive() || editing || SceneManager._stopped; }
 
     function syncAudio() {
         const context = WebAudio._context;
@@ -106,9 +106,12 @@
 
     function play(source) {
         const load = loadsBySource.get(source);
-        if (load && load.blocked) return;
+        if (isPaused() || (load && load.blocked)) return;
         const result = source.play();
-        if (result) result.catch(error => {
+        if (result) result.then(() => {
+            // A WebView may complete a play request after the game pauses or leaves the scene.
+            if (!source.paused && (isPaused() || !requestedVideos.has(source) || (load && load.blocked))) source.pause();
+        }, error => {
             if (error.name === 'AbortError') return;
             if (load && (source.error || error.name === 'NotSupportedError')) load.fail();
             else console.warn('Could not play the game video', error);
@@ -117,7 +120,7 @@
 
     function start(source) {
         requestedVideos.add(source);
-        if (!isPaused()) play(source);
+        play(source);
     }
 
     function activeVideos() {
@@ -193,11 +196,13 @@
             if (!load.blocked) return false;
             load.blocked = false;
             failedAttempt = false;
-            retry.cancel();
+            const previousRetry = retry;
             retry = ResourceHandler.createLoader(url, reload);
             if (resumeAt > 0 && Number.isFinite(source.duration)) {
                 source.currentTime = Math.min(resumeAt, Math.max(0, source.duration - 0.05));
             }
+            // Removing the last queued error can resume playback immediately.
+            previousRetry.cancel();
             return true;
         }
 
@@ -221,7 +226,7 @@
         function ready() {
             if (!load.ready()) return;
             if (!base.hasLoaded) base._onCanPlay();
-            if (requestedVideos.has(source) && !isPaused()) play(source);
+            if (source.paused && requestedVideos.has(source)) play(source);
         }
 
         function dispose() {
@@ -458,6 +463,15 @@
         SceneManager.updateVideos = syncVideos;
         SceneManager.isFocus = isWindowActive;
         document.addEventListener('visibilitychange', sync);
+        // Resource Retry stops the ticker, so the next frame cannot pause media for us.
+        for (const method of ['stop', 'resume']) {
+            const transition = SceneManager[method];
+            SceneManager[method] = function () {
+                const result = transition.apply(this, arguments);
+                sync();
+                return result;
+            };
+        }
 
         Graphics._onTouchEnd = function () {
             const source = this._video;

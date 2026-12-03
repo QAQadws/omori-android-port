@@ -102,7 +102,9 @@ function game(audioGlobals = {}) {
     const SceneManager = {
         goto(sceneType) { this._nextScene = new sceneType(); },
         changeScene() { this._scene = this._nextScene || scene(); this._nextScene = null; },
-        stop() { this.stopped = true; }, resume() { this.stopped = false; }};
+        stop() { this._stopped = this.stopped = true; },
+        resume() { this._stopped = this.stopped = false; }
+    };
     function Game_Interpreter() { this._branch = {}; this._indent = 0; }
     const scheduled = [];
     const window = {};
@@ -440,6 +442,88 @@ test('the Map088 White Space event keeps waiting through failure and resumes its
     assert.deepEqual(tints, [1, 30, 1]);
 });
 
+test('simultaneous loading errors keep both movies paused until the last cancellation and foreground return', () => {
+    const {media, Graphics, player, ResourceHandler} = game();
+    const fullscreen = Graphics._video;
+    Graphics._onVideoLoad();
+    fullscreen.currentTime = 7;
+    const sprite = player.newVideo('scene.webm', 1).texture.baseTexture.source;
+    player.playVideoById(1);
+    sprite.currentTime = 4;
+
+    const first = ResourceHandler.createLoader('data/Map005.json', () => {}, null, []);
+    const second = ResourceHandler.createLoader('audio/bgm/other.ogg', () => {}, null, []);
+    first();
+    second();
+    assert.deepEqual([fullscreen.paused, sprite.paused], [true, true]);
+    assert.deepEqual([fullscreen.pauses, sprite.pauses], [1, 1]);
+    first.cancel();
+    assert.equal(Graphics.loadingError, 'audio/bgm/other.ogg');
+    assert.deepEqual([fullscreen.paused, sprite.paused], [true, true]);
+
+    media.setWindowActive(false);
+    media.setEditing(true);
+    second.cancel();
+    assert.equal(ResourceHandler.exists(), false);
+    assert.deepEqual([fullscreen.paused, sprite.paused], [true, true]);
+    media.setWindowActive(true);
+    assert.deepEqual([fullscreen.paused, sprite.paused], [true, true]);
+    media.setEditing(false);
+    assert.deepEqual([fullscreen.currentTime, sprite.currentTime], [7, 4]);
+    assert.deepEqual([fullscreen.plays, sprite.plays], [2, 2]);
+});
+
+test('a WebView play promise completing during Retry cannot wake a paused movie', async () => {
+    const {player, ResourceHandler} = game();
+    const source = player.newVideo('deferred.webm', 1).texture.baseTexture.source;
+    let finish;
+    source.play = function () {
+        this.plays++;
+        return new Promise(resolve => {
+            finish = () => {
+                this.paused = false;
+                resolve();
+            };
+        });
+    };
+    player.playVideoById(1);
+    const fail = ResourceHandler.createLoader('data/Map005.json', () => {}, null, []);
+    fail();
+    finish();
+    await Promise.resolve();
+    assert.equal(source.paused, true);
+    assert.equal(source.pauses, 1);
+    fail.cancel();
+    finish();
+    await Promise.resolve();
+    assert.equal(source.plays, 2);
+    assert.equal(source.paused, false);
+});
+
+test('an automatically recovered movie seeks before clearing its last Retry and resumes once', () => {
+    const {player, scheduled, ResourceHandler} = game();
+    const source = player.newVideo('scene.webm', 1).texture.baseTexture.source;
+    const play = source.play;
+    const positions = [];
+    source.play = function () {
+        positions.push(this.currentTime);
+        return play.call(this);
+    };
+    player.playVideoById(1);
+    source.currentTime = 6;
+    source.emit('error');
+    for (let attempt = 0; attempt < 3; attempt++) {
+        scheduled.shift()();
+        source.emit('error');
+    }
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(source.currentTime, 0);
+    source.emit('canplay');
+    assert.equal(ResourceHandler.exists(), false);
+    assert.deepEqual(positions, [0, 6]);
+    assert.equal(source.paused, false);
+});
+
 test('fullscreen loading failures keep the event waiting until Retry really plays the requested movie', () => {
     const {media, Graphics, SceneManager, scheduled, ResourceHandler} = game();
     const source = Graphics._video;
@@ -604,6 +688,45 @@ function audioEngine() {
     function cached(name) { return AudioManager._cache.get(`audio/bgm/${name}.ogg`); }
     return {...fixture, AudioManager, play, cached, requests, decoding, pcm, failThroughBackoff};
 }
+
+test('the neutral credits movie pauses while the earlier ambulance ambience is on Retry', () => {
+    const {AudioManager, Game_Interpreter, player, audio, requests, decoding, pcm, failThroughBackoff,
+        Graphics, ResourceHandler, SceneManager} = audioEngine();
+    const list = mapEventList('Map013.json', 83, 0);
+    const interpreter = new Game_Interpreter();
+    interpreter._list = list;
+    interpreter._index = 47;
+    interpreter.command355(); // Preload the original neutral ending credits.
+    const clip = player.loadVideo('Neutral End Credits Draft 2.webm').baseTexture;
+    const source = clip.source;
+    clip._onCanPlay();
+    assert.equal(list[56].code, 245);
+    interpreter._params = list[56].parameters;
+    interpreter.command245(); // Request the ambience that will fail.
+    interpreter._index = 57;
+    interpreter.command355(); // Start the original credits sprite.
+    assert.equal(source.paused, false);
+    source.currentTime = 4.5;
+    assert.equal(requests[0].url, 'audio/bgs/credits_ambulance.ogg');
+
+    failThroughBackoff();
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(Graphics.loadingError, requests[0].url);
+    assert.equal(SceneManager.stopped, true);
+    assert.equal(source.paused, true);
+    assert.equal(audio.state, 'suspended');
+    assert.equal(AudioManager.isReady(), false);
+
+    ResourceHandler.retry();
+    assert.equal(SceneManager.stopped, false);
+    assert.equal(source.paused, false);
+    assert.equal(source.currentTime, 4.5);
+    assert.equal(source.plays, 2);
+    assert.equal(audio.state, 'running');
+    requests.at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(AudioManager.isReady(), true);
+});
 
 test('switching the jukebox BGM cancels backoff, aborts requests, and ignores late decode callbacks', () => {
     const {AudioManager, play, cached, requests, decoding, pcm, scheduled, SceneManager, ResourceHandler} = audioEngine();
@@ -884,6 +1007,87 @@ test('Stop SE preserves independently reserved loads and static effects', () => 
     assert.equal(reserved.isReady(), true);
     assert.equal(reserved.isPlaying(), false);
     assert.equal(staticEffect.isPlaying(), true);
+});
+
+test('the Pyrefly Forest map preload reserves the already decoded candle effect without loading it again', () => {
+    const {context, AudioManager, Game_Interpreter, Graphics, ResourceHandler, requests, decoding, pcm} = audioEngine();
+    const readMap = id => JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/Map' + id + '.json'), 'utf8'));
+    const command = readMap(161).events[10].pages[0].list[7];
+    const url = 'audio/se/SE_light_match.ogg';
+    assert.equal(command.code, 250);
+    Graphics.frameCount = 0;
+    const interpreter = new Game_Interpreter();
+    interpreter._params = command.parameters;
+    interpreter.command250();
+    assert.deepEqual(requests.map(request => request.url), [url]);
+    const effect = AudioManager._cache.get(url);
+    requests[0].respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(effect.isReady(), true);
+
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../../js/plugins.js'), 'utf8'), context);
+    const plugin = context.$plugins.find(entry => entry.name === 'Aetherflow_PreloadEverything');
+    assert.equal(plugin.status, true);
+    context.Aetherflow.Preload = {MapContainers: JSON.parse(plugin.parameters.PreloadMaps).map(raw => {
+        const {MapId, Audio, Images} = JSON.parse(raw);
+        return {MapId: Number(MapId), Audio: JSON.parse(Audio || '[]'), Images: JSON.parse(Images || '[]')};
+    })};
+    assert.deepEqual(context.Aetherflow.Preload.MapContainers.find(map => map.MapId === 155).Audio, ['se/SE_light_match']);
+    const route = [161, 160, 158, 156, 154, 155];
+    const exits = [1, 1, 1, 1, 2];
+    let mapId = route[0];
+    let destination;
+    context.Scene_Map = class { onMapLoaded() { mapId = destination; } };
+    context.$gameMap = {mapId: () => mapId};
+    context.ImageManager = {releaseItem() {}, reserveNormalBitmap() {}};
+    vm.runInContext(preloadScript.slice(preloadScript.indexOf('Scene_Map.prototype.releaseAssets =')), context);
+    for (const [index, exit] of exits.entries()) {
+        destination = route[index + 1];
+        const originalExit = readMap(mapId).events[exit];
+        assert.ok(originalExit.pages.some(page => page.list.some(entry =>
+            entry.parameters[0] === '$gameVariables.setValue(9, ' + destination + ');')));
+        new context.Scene_Map().onMapLoaded();
+    }
+
+    assert.equal(mapId, 155);
+    assert.equal(AudioManager._cache.get(url), effect);
+    assert.equal(AudioManager._cache._items[url].reservationId, AudioManager._defaultReservationId);
+    assert.deepEqual(requests.map(request => request.url), [url]);
+    assert.equal(AudioManager.isReady(), true);
+    assert.equal(ResourceHandler.exists(), false);
+});
+
+test('duplicate system reservations share one pending sound and preserve its retry', () => {
+    const fixture = audioEngine();
+    const {context, AudioManager, Graphics, ResourceHandler, requests, decoding, pcm} = fixture;
+    const url = 'audio/se/SE_dig.ogg';
+    context.Scene_Boot = {};
+    context.$dataSystem = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/System.json'), 'utf8'));
+    context.Aetherflow.Param.PreloadSystem = true;
+    assert.equal(context.$dataSystem.sounds.filter(sound => sound.name === 'SE_dig').length, 2);
+    vm.runInContext(methods(preloadScript, 'Scene_Boot.loadSystemAudio =', 'Scene_Boot.loadGlobalContainer ='), context);
+    context.Scene_Boot.loadSystemAudio();
+
+    const digRequests = () => requests.filter(request => request.url === url);
+    const effect = AudioManager._cache.get(url);
+    assert.equal(effect.isReady(), false);
+    assert.equal(AudioManager._cache._items[url].reservationId, AudioManager._systemReservationId);
+    assert.equal(AudioManager.reserveSe('SE_dig', 'test-reservation'), effect);
+    assert.equal(AudioManager._cache._items[url].reservationId, 'test-reservation');
+    assert.equal(digRequests().length, 1);
+
+    fixture.failThroughBackoff(digRequests()[0]);
+    assert.equal(digRequests().length, 4);
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(Graphics.loadingError, url);
+    assert.equal(AudioManager.reserveSe('SE_dig'), effect);
+    assert.equal(digRequests().length, 4);
+    ResourceHandler.retry();
+    assert.equal(digRequests().length, 5);
+    digRequests().at(-1).respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(effect.isReady(), true);
+    assert.equal(ResourceHandler.exists(), false);
 });
 
 test('decoded jukebox tracks trim idle cache entries without cutting off the current or reserved tracks', () => {

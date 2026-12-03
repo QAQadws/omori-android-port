@@ -8,6 +8,7 @@ const path = require('node:path');
 const {spawn} = require('node:child_process');
 const {pathToFileURL} = require('node:url');
 const {setTimeout: wait} = require('node:timers/promises');
+const {transform} = require('../port/transform.cjs');
 
 const browserPath = [
     process.env.OMORI_TEST_BROWSER,
@@ -133,6 +134,67 @@ const readStorage = 'JSON.parse(localStorage.getItem("omori.touchLayout.v1"))';
 function near(actual, expected, label) {
     assert.ok(Math.abs(actual - expected) < 1.1, label + ': expected ' + expected + ', got ' + actual);
 }
+
+test('resource errors keep Retry reachable in compact landscape, even with a long path', browserTestOptions, async t => {
+    const {evaluate, resize, tap, drag} = await openFixture(t);
+    const read = name => fs.readFileSync(path.join(__dirname, '../..', name), 'utf8');
+    const core = transform('js/rpg_core.js', read('js/rpg_core.js'));
+    const fixes = read('js/plugins/GTP_OmoriFixes.js');
+    const methods = ['printLoadingError', 'eraseLoadingError', 'printError', '_createErrorPrinter', '_centerElement', '_makeErrorHtml'];
+    const start = fixes.indexOf('static _updateErrorPrinter() {');
+    const update = fixes.slice(start, fixes.indexOf('\n\t\t}', start) + 4)
+        .replace('static _updateErrorPrinter()', 'Graphics._updateErrorPrinter = function()');
+    await evaluate(`window.Graphics = {_width:640,_height:480,startLoading(){}, _applyCanvasFilter(){},_clearUpperCanvas(){}};
+        window.retries = 0;
+        window.ResourceHandler = {retry(){retries++; Graphics.eraseLoadingError();}};
+        // The engine normally consumes touches whose start is inside the game canvas.
+        document.addEventListener('touchstart', event => {
+            if (event.target.closest('#ErrorPrinter')) event.preventDefault();
+        }, {passive:false});
+        ${methods.map(name => {
+            const index = core.indexOf('Graphics.' + name + ' = function');
+            return core.slice(index, core.indexOf('\n};', index) + 3);
+        }).join('\n')}
+        ${update};`);
+    const pathName = 'movies/' + 'long-file-name-'.repeat(70) + '.webm';
+    for (const [index, [width, height, name]] of [
+        [640, 240, 'data/Map132.json'],
+        [360, 150, 'data/Map132.json'],
+        [320, 145, pathName]
+    ].entries()) {
+        await resize(width, height);
+        await evaluate(`Graphics._realScale = Math.min(innerWidth/Graphics._width,innerHeight/Graphics._height);
+            if (!Graphics._errorPrinter) Graphics._createErrorPrinter();
+            Graphics._updateErrorPrinter();
+            Graphics.printLoadingError(${JSON.stringify(name)});`);
+        const geometry = await evaluate(`(() => {
+            const button = document.querySelector('#ErrorPrinter button');
+            const details = document.querySelector('.android-loading-error-details');
+            const r = button.getBoundingClientRect();
+            return {visible: r.top >= visualViewport.offsetTop && r.bottom <= visualViewport.height + visualViewport.offsetTop,
+                hit: document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === button,
+                height:r.height, scrollable:details.scrollHeight > details.clientHeight, message:details.innerText};
+        })()`);
+        assert.equal(geometry.visible, true);
+        assert.equal(geometry.hit, true);
+        assert.ok(geometry.height >= 44);
+        assert.ok(geometry.message.includes('Failed to load: ' + name));
+        if (name === pathName) {
+            assert.equal(geometry.scrollable, true);
+            await drag('.android-loading-error-details', 0, -24);
+            assert.ok(await evaluate('document.querySelector(".android-loading-error-details").scrollTop > 0'));
+        }
+        await tap('#ErrorPrinter button');
+        assert.equal(await evaluate('retries'), index + 1);
+        assert.equal(await evaluate('Graphics._errorPrinter.textContent'), '');
+        if (index === 1) await tap('.visibility-toggle');
+    }
+    await evaluate(`Graphics.printLoadingError('a<b.ogg');
+        Graphics.printError('Fatal', 'Game stopped');`);
+    assert.equal(await evaluate('Graphics._errorPrinter.classList.contains("android-loading-error")'), false);
+    assert.match(await evaluate('Graphics._errorPrinter.innerText'), /Fatal\nGame stopped/);
+    assert.equal(await evaluate('!!Graphics._errorPrinter.querySelector("button")'), false);
+});
 
 test('short landscape viewports keep both pads, the header and layout actions reachable', browserTestOptions, async t => {
     const {evaluate, point, resize, sliderEnd, tap} = await openFixture(t);

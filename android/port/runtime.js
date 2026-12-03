@@ -276,7 +276,7 @@
             const retry = ResourceHandler.createLoader(key, run, () => {
                 if (request !== generation) {
                     retry.cancel();
-                } else if (OmoriPersistence.failCheckpointMap(scene, failure)) {
+                } else if (OmoriPersistence.failSaveMap(scene, failure)) {
                     retry.cancel();
                     generation++;
                     Graphics.endLoading();

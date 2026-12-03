@@ -139,6 +139,58 @@ function adaptResourceRetry(source) {
 ` + source.slice(end);
 }
 
+function adaptLoadingError(source) {
+    const start = source.indexOf('Graphics.printLoadingError = function(url) {');
+    const end = source.indexOf('\n};', start);
+    if (start < 0 || end < 0) throw new Error('Android port could not locate the loading error dialog');
+    source = source.slice(0, start) + `Graphics.printLoadingError = function(url) {
+    if (!this._errorPrinter || this._errorShowed) return;
+    const printer = this._errorPrinter;
+    printer.classList.add('android-loading-error');
+    printer.textContent = '';
+
+    const layout = document.createElement('span');
+    layout.className = 'android-loading-error-layout';
+    const panel = document.createElement('span');
+    panel.className = 'android-loading-error-panel';
+    const details = document.createElement('span');
+    details.className = 'android-loading-error-details';
+    details.setAttribute('role', 'alert');
+    // Keep MV's canvas input listener from consuming the detail scroll or Retry tap.
+    const stopGameInput = event => event.stopPropagation();
+    details.addEventListener('mousedown', stopGameInput);
+    details.addEventListener('touchstart', stopGameInput, {passive: true});
+    const title = document.createElement('strong');
+    title.textContent = 'Loading Error';
+    const resource = document.createElement('span');
+    resource.textContent = 'Failed to load: ' + url;
+    details.appendChild(title);
+    details.appendChild(resource);
+    panel.appendChild(details);
+
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Retry';
+    const retry = function(event) {
+        event.preventDefault();
+        event.stopPropagation();
+        ResourceHandler.retry();
+    };
+    button.addEventListener('mousedown', stopGameInput);
+    // Match the stock touch activation even when Chromium suppresses a click after scrolling.
+    button.addEventListener('touchstart', retry, {passive: false});
+    button.addEventListener('click', retry);
+    panel.appendChild(button);
+    layout.appendChild(panel);
+    printer.appendChild(layout);
+    this._loadingCount = -Infinity;
+};` + source.slice(end + 3);
+    source = replaceRequired(source, "        this._errorPrinter.innerHTML = '';",
+        "        this._errorPrinter.classList.remove('android-loading-error');\n        this._errorPrinter.innerHTML = '';");
+    return replaceRequired(source, '        this._errorPrinter.innerHTML = this._makeErrorHtml(name, message);',
+        "        this._errorPrinter.classList.remove('android-loading-error');\n        this._errorPrinter.innerHTML = this._makeErrorHtml(name, message);");
+}
+
 exports.transform = function transform(relativePath, source) {
     source = adaptGameLanguage(relativePath, source);
     // Each plugin redefines the same loader and immediately requests its templates.
@@ -172,6 +224,11 @@ exports.transform = function transform(relativePath, source) {
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');
     }
     if (relativePath === 'js/plugins/Aetherflow_PreloadEverything.js') {
+        // A reservation must reuse an existing buffer before starting an HTTP request.
+        source = replaceRequired(source, 'let buffer = new WebAudio(path);',
+            'const key = this._generateCacheKey(path);\n        const buffer = this._cache.get(key) || new WebAudio(path);');
+        source = replaceRequired(source, 'this._cache.reserve(this._generateCacheKey(path), buffer,',
+            'this._cache.reserve(key, buffer,');
         // A queued effect still belongs to Stop SE, even before it has a source node.
         source = replaceRequired(source, 'return audio.isPlaying();',
             'return audio.isPlaying() || (!audio.isReady() && audio._autoPlay);');
@@ -180,7 +237,7 @@ exports.transform = function transform(relativePath, source) {
         return replaceRequired(source, '        this._seBuffers.push(buffer);',
             '        if (!this._seBuffers.includes(buffer)) this._seBuffers.push(buffer);');
     }
-    if (relativePath === 'js/rpg_core.js') return adaptResourceRetry(adaptAudioLoading(source));
+    if (relativePath === 'js/rpg_core.js') return adaptLoadingError(adaptResourceRetry(adaptAudioLoading(source)));
     if (relativePath === 'js/rpg_managers.js') {
         // Keep the checkpoint reference in the same atomic write as the save payload.
         source = replaceRequired(source, 'var json = JsonEx.stringify(this.makeSaveContents());',

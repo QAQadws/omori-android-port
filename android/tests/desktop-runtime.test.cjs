@@ -33,7 +33,7 @@ function game(options = {}) {
         performance: {now: options.now || (() => 0)},
         addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
         OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop, setWindowActive: noop},
-        OmoriPersistence: {failCheckpointMap: () => false},
+        OmoriPersistence: {failSaveMap: () => false},
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {catchException: error => errors.push(error), updateMain: noop}, Scene_Boot: class {},
@@ -349,19 +349,19 @@ test('a transient map error retries, and a superseded retry cannot replace the d
     assert.deepEqual(loaded, [1, 2]);
 });
 
-test('exhausting checkpoint map retries leaves the engine available to load an ordinary save', async () => {
+test('exhausted save-map retries leave the engine available when persistence can recover', async () => {
     const {ctx, loaded} = game({
         fetch: async url => url.endsWith('Map132.json') ? {ok: false, status: 503} : response({id: 92})
     });
-    const checkpointMap = {};
-    ctx.SceneManager._scene = checkpointMap;
+    const saveMap = {};
+    ctx.SceneManager._scene = saveMap;
     const timers = [];
     ctx.setTimeout = callback => timers.push(callback);
-    ctx.Graphics.printLoadingError = () => assert.fail('The checkpoint must not block the title with Retry');
-    ctx.SceneManager.stop = () => assert.fail('The checkpoint must not stop the title');
+    ctx.Graphics.printLoadingError = () => assert.fail('Save recovery must not block the menu with Retry');
+    ctx.SceneManager.stop = () => assert.fail('Save recovery must not stop the menu');
     let fallbackCount = 0;
-    ctx.OmoriPersistence.failCheckpointMap = (owner, error) => {
-        assert.equal(owner, checkpointMap);
+    ctx.OmoriPersistence.failSaveMap = (owner, error) => {
+        assert.equal(owner, saveMap);
         assert.match(error.message, /Map132\.json \(503\)/);
         fallbackCount++;
         ctx.SceneManager._scene = {};

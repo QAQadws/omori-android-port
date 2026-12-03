@@ -239,12 +239,6 @@
         manager.goto(Scene_OmoriTitleScreen);
     }
 
-    function failCheckpointMap(scene, error) {
-        if (!scene || !checkpoint || checkpoint.scene !== scene || SceneManager._scene !== scene) return false;
-        abandonCheckpoint(SceneManager, error);
-        return true;
-    }
-
     function restoreFileScene(manager, failed, error) {
         ordinaryLoad = undefined;
         console.warn('Could not finish loading the selected save', error);
@@ -268,6 +262,19 @@
             manager._nextScene.setup(failed.source._canSave, failed.source._canLoad);
         }
         SoundManager.playBuzzer();
+    }
+
+    function failSaveMap(scene, error) {
+        if (!scene || SceneManager._scene !== scene) return false;
+        if (checkpoint && checkpoint.scene === scene) {
+            abandonCheckpoint(SceneManager, error);
+            return true;
+        }
+        if (ordinaryLoad && ordinaryLoad.target === scene) {
+            restoreFileScene(SceneManager, ordinaryLoad, error);
+            return true;
+        }
+        return false;
     }
 
     function installOrdinaryLoad() {
@@ -430,12 +437,8 @@
         installOrdinaryLoad();
         const catchException = SceneManager.catchException;
         SceneManager.catchException = function (error) {
-            if (checkpoint && checkpoint.scene && checkpoint.scene === this._scene) {
-                abandonCheckpoint(this, error);
-                return;
-            }
-            if (ordinaryLoad && (this._scene === ordinaryLoad.target ||
-                    (this._scene === ordinaryLoad.source && this._nextScene === ordinaryLoad.target))) {
+            if (failSaveMap(this._scene, error)) return;
+            if (ordinaryLoad && this._scene === ordinaryLoad.source && this._nextScene === ordinaryLoad.target) {
                 restoreFileScene(this, ordinaryLoad, error);
                 return;
             }
@@ -530,6 +533,6 @@
     }
 
     window.OmoriPersistence = {
-        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failCheckpointMap, tagSaveContents
+        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, tagSaveContents
     };
 })();

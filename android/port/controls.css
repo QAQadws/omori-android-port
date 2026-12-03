@@ -1,3 +1,61 @@
+#ErrorPrinter.android-loading-error {
+    z-index: 101 !important;
+    pointer-events: none;
+}
+
+#ErrorPrinter .android-loading-error-layout {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    padding: calc(8px + env(safe-area-inset-top, 0px)) calc(8px + env(safe-area-inset-right, 0px))
+        calc(8px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+    font: 16px/1.35 GameFont, sans-serif;
+    color: #e6e5e1;
+    text-align: left;
+}
+
+#ErrorPrinter .android-loading-error-panel {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 320px;
+    max-height: 100%;
+    box-sizing: border-box;
+    padding: 10px;
+    border: 1px solid #71716e;
+    border-radius: 8px;
+    background: #161616;
+}
+
+#ErrorPrinter .android-loading-error-details {
+    min-height: 0;
+    overflow-y: auto;
+    overflow-wrap: break-word;
+    pointer-events: auto;
+}
+
+#ErrorPrinter .android-loading-error-details > * { display: block; }
+#ErrorPrinter .android-loading-error-details strong { color: #f4aaa3; }
+#ErrorPrinter .android-loading-error-panel button {
+    flex: none;
+    align-self: center;
+    min-width: 88px;
+    min-height: 44px;
+    margin-top: 8px;
+    padding: 4px 12px;
+    border: 1px solid #a19e97;
+    border-radius: 6px;
+    background: #303030;
+    color: inherit;
+    font: inherit;
+    pointer-events: auto;
+    touch-action: manipulation;
+}
+
 /* The outlines are visual; the surrounding buttons keep their full thumb targets. */
 #omori-controls {
     --diameter: clamp(124px, min(39vmin, 19vw), 178px);
