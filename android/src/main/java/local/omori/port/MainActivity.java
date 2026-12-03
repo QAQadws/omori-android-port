@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
+import android.util.SparseIntArray;
 import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -198,9 +199,16 @@ public final class MainActivity extends Activity {
         Button restart = new Button(this);
         restart.setText(english ? "Return to title" : "返回标题");
         restart.setOnClickListener(view -> recreate());
+        SparseIntArray confirmationKeys = new SparseIntArray();
         restart.setOnKeyListener((view, code, event) -> {
             if (code != KeyEvent.KEYCODE_BUTTON_A && code != KeyEvent.KEYCODE_BUTTON_1) return false;
-            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) view.performClick();
+            int device = event.getDeviceId();
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && !event.isCanceled()) {
+                confirmationKeys.put(device, code);
+            } else if (event.getAction() == KeyEvent.ACTION_UP && confirmationKeys.get(device) == code) {
+                confirmationKeys.delete(device);
+                if (!event.isCanceled()) view.performClick();
+            }
             return true;
         });
         panel.addView(restart, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);

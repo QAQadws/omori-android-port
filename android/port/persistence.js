@@ -232,6 +232,34 @@
         }
     }
 
+    function capturePendingAudio() {
+        const cache = AudioManager._cache;
+        const items = cache ? Object.values(cache._items) : [];
+        return new Set(items.map(item => item.buffer).filter(buffer => !buffer.isReady()));
+    }
+
+    function discardMapAudio(previous) {
+        const cache = AudioManager._cache;
+        if (!cache) return;
+        const discarded = new Set();
+        for (const [key, {buffer}] of Object.entries(cache._items)) {
+            if (buffer.isReady() || previous.has(buffer)) continue;
+            cache.releaseItem(key);
+            discarded.add(buffer);
+        }
+        if (!discarded.size) return;
+        // Clear a cancelled channel before restoring it, even if the old track has the same name.
+        if (discarded.has(AudioManager._bgmBuffer)) AudioManager.stopBgm();
+        if (discarded.has(AudioManager._bgsBuffer)) AudioManager.stopBgs();
+        if (discarded.has(AudioManager._meBuffer)) AudioManager.stopMe();
+        AudioManager._seBuffers = AudioManager._seBuffers.filter(buffer => !discarded.has(buffer));
+        AudioManager._staticBuffers = AudioManager._staticBuffers.filter(buffer => !discarded.has(buffer));
+        for (const buffer of discarded) {
+            buffer.stop();
+            buffer._cancelLoad();
+        }
+    }
+
     function captureSession() {
         const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
             .map(name => [name, window[name]]);
@@ -246,6 +274,7 @@
         const failed = checkpoint;
         checkpoint = undefined;
         console.warn('Could not resume the Hangman checkpoint', error);
+        discardMapAudio(failed.previousAudio);
         if (failed.scene && manager._scene === failed.scene) {
             // A partially created Scene_Map cannot run its normal terminate hook.
             manager._scene = null;
@@ -263,6 +292,7 @@
     function restoreFileScene(manager, failed, error) {
         ordinaryLoad = undefined;
         console.warn('Could not finish loading the selected save', error);
+        discardMapAudio(failed.previousAudio);
         failed.restore();
         if (manager._scene === failed.source) {
             // The file scene is still intact if its onAfterLoad hook threw.
@@ -300,6 +330,14 @@
         return true;
     }
 
+    function failSaveMapAudio(buffer) {
+        const scene = SceneManager._scene;
+        const load = activeSaveMap(scene);
+        if (load && !load.previousAudio.has(buffer) && capturePendingAudio().has(buffer)) {
+            failSaveMap(scene, new Error('Could not load ' + buffer._url));
+        }
+    }
+
     function installOrdinaryLoad() {
         const load = Scene_OmoriFile.prototype.loadGame;
         Scene_OmoriFile.prototype.loadGame = function () {
@@ -331,7 +369,8 @@
                 AudioManager.replayBgs(bgs);
             };
 
-            const pending = {source: this, target: null, restore, previousImages: capturePendingBitmaps()};
+            const pending = {source: this, target: null, restore,
+                previousImages: capturePendingBitmaps(), previousAudio: capturePendingAudio()};
             try {
                 load.call(this);
                 if (this._loadSuccess) {
@@ -391,9 +430,10 @@
         const restore = captureSession();
         const frameCount = Graphics.frameCount;
         const previousImages = capturePendingBitmaps();
+        const previousAudio = capturePendingAudio();
         if (!DataManager.loadGame(44)) return;
 
-        checkpoint = {restore, frameCount, scene: null, previousImages};
+        checkpoint = {restore, frameCount, scene: null, previousImages, previousAudio};
         try {
             boot.fadeOutAll();
             if ($gameSystem.versionId() !== $dataSystem.versionId) {
@@ -479,15 +519,14 @@
             }
             return catchException.call(this, error);
         };
-        const startMap = Scene_Map.prototype.start;
-        Scene_Map.prototype.start = function () {
-            startMap.call(this);
-            if (ordinaryLoad && ordinaryLoad.target === this) ordinaryLoad = undefined;
-        };
         const updateMap = Scene_Map.prototype.update;
         Scene_Map.prototype.update = function () {
             updateMap.call(this);
-            if (checkpoint && checkpoint.scene === this && SceneManager.isFocus()) checkpoint.updated = true;
+            const load = activeSaveMap(this);
+            if (!load || !SceneManager.isFocus()) return;
+            // Restored interpreters first resume their events here, after Scene_Map.start().
+            if (load === ordinaryLoad) ordinaryLoad = undefined;
+            else load.updated = true;
         };
         const render = Graphics.render;
         Graphics.render = function (stage) {
@@ -568,6 +607,7 @@
     }
 
     window.OmoriPersistence = {
-        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, tagSaveContents
+        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, failSaveMapAudio,
+        tagSaveContents
     };
 })();

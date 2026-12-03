@@ -8,11 +8,68 @@ const vm = require('node:vm');
 const {stageEnglishBattle} = require('../port/language-battle.cjs');
 const {mergeDatabase} = require('../locale-assets.cjs');
 const {adaptGameLanguage} = require('../port/language-data.cjs');
+const {transform} = require('../port/transform.cjs');
 
 const game = path.resolve(__dirname, '../..');
 const source = process.env.OMORI_ENGLISH_ROOT || path.join(game, 'android', 'locales-src', 'en');
 const actionPlugin = 'js/plugins/Custom Battle Action Text.js';
 const battlePlugin = 'js/plugins/Omori Battle System.js';
+
+test('all Release Energy tiers respect Space Ex-Husband’s immunity in either language', () => {
+    const read = file => fs.readFileSync(path.join(game, file), 'utf8');
+    const skillsPath = 'data/Skills.json';
+    const enemiesPath = 'data/Enemies.json';
+    const baseSkills = transform(skillsPath, read(skillsPath));
+    const troops = JSON.parse(read('data/Troops.json'));
+    assert.equal(troops[426].members[0].enemyId, 402);
+
+    const stock = read('js/rpg_objects.js');
+    const damage = read('js/plugins/YEP_DamageCore.js');
+    const emotion = read('js/plugins/GTP_OmoriFixes.js');
+    const method = (code, start) => {
+        const index = code.indexOf(start + ' = function');
+        return code.slice(index, code.indexOf('\n};', index) + 3);
+    };
+    const emotionStart = emotion.indexOf('Game_Battler.prototype.isEmotionAffected =');
+    const emotionEnd = emotion.indexOf('//================', emotion.indexOf('Game_Battler.prototype.isAnyEmotionAffected =', emotionStart));
+    for (const language of ['sc', 'en']) {
+        let skills = JSON.parse(baseSkills);
+        let enemies = JSON.parse(read(enemiesPath));
+        if (language === 'en') {
+            const english = file => fs.existsSync(path.join(source, file))
+                ? JSON.parse(fs.readFileSync(path.join(source, file), 'utf8')) : [];
+            skills = mergeDatabase('Skills', skills, english(skillsPath));
+            enemies = mergeDatabase('Enemies', enemies, english(enemiesPath));
+        }
+        const context = vm.createContext({$dataEnemies: enemies, DataManager: {},
+            $gameVariables: {_data: []}, $gameSwitches: {_data: []},
+            Yanfly: {Util: {displayError(error) { throw error; }}}});
+        vm.runInContext('Array.prototype.contains = Array.prototype.includes;\n' + stock, context);
+        vm.runInContext(emotion.slice(emotionStart, emotionEnd), context);
+        vm.runInContext(method(damage, 'DataManager.processDMGNotetags1') + '\n' +
+            method(damage, 'Game_Action.prototype.evalDamageFormula'), context);
+
+        const action = Object.create(context.Game_Action.prototype);
+        action.subject = () => null;
+        const target = Object.create(context.Game_Enemy.prototype);
+        const neutral = vm.runInContext('[]', context), angry = vm.runInContext('[14]', context);
+        const tiers = [[53, 300], [54, 600], [55, 1000]];
+        context.DataManager.processDMGNotetags1([null, ...tiers.map(([id]) => skills[id])]);
+        for (const [id, fullDamage] of tiers) {
+            action.item = () => skills[id];
+            for (const enemyId of [402, 403, 404, 405]) {
+                target._enemyId = enemyId;
+                target._states = neutral;
+                assert.equal(action.evalDamageFormula(target), 0, `${language} skill ${id}, neutral enemy ${enemyId}`);
+                target._states = angry;
+                assert.equal(action.evalDamageFormula(target), fullDamage, `${language} skill ${id}, angry enemy ${enemyId}`);
+            }
+            target._enemyId = 379;
+            target._states = neutral;
+            assert.equal(action.evalDamageFormula(target), fullDamage, `${language} skill ${id}, different neutral enemy`);
+        }
+    }
+});
 
 test('battle notes import only display literals with matching expressions and RPG escapes', () => {
     const lines = [

@@ -1,6 +1,7 @@
 'use strict';
 
 const {adaptGameLanguage} = require('./language-data.cjs');
+const {adaptReleaseEnergySkills} = require('./language-battle.cjs');
 
 function replaceRequired(source, original, replacement) {
     if (!source.includes(original)) throw new Error('Android port could not locate: ' + original);
@@ -84,7 +85,13 @@ function adaptAudioLoading(source) {
 
 /**
  * @method _startPlaying`);
-    return source.slice(0, start) + audio + source.slice(end);
+    const prefix = replaceRequired(source.slice(0, start), [
+        '        this._loader = ResourceHandler.createLoader(url, this._load.bind(this, url), function() {',
+        '            this._hasError = true;'
+    ].join(newline), `        this._loader = ResourceHandler.createLoader(url, this._load.bind(this, url), function() {
+            this._hasError = true;
+            if (window.OmoriPersistence) window.OmoriPersistence.failSaveMapAudio(this);`);
+    return prefix + audio + source.slice(end);
 }
 
 function adaptResourceRetry(source) {
@@ -205,6 +212,7 @@ function adaptLoadingError(source) {
 }
 
 exports.transform = function transform(relativePath, source) {
+    if (relativePath === 'data/Skills.json') return adaptReleaseEnergySkills(source);
     source = adaptGameLanguage(relativePath, source);
     // Each plugin redefines the same loader and immediately requests its templates.
     if (['YEP_EventCopier', 'YEP_EventMorpher', 'YEP_EventSpawner'].some(

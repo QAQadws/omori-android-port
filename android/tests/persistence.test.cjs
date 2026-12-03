@@ -407,6 +407,41 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     assert.throws(() => ctx.SceneManager.catchException(Error('other error')), /other error/);
 });
 
+test('a saved child event failing during the first map update restores the previous session', () => {
+    const {ctx, files, read, liveParty} = ordinaryLoadFixture();
+    const objects = source('js/rpg_objects.js');
+    const start = objects.indexOf('Game_Interpreter.prototype.updateChild = function() {');
+    read('function Game_Interpreter() {}\n' + objects.slice(start, objects.indexOf('\n};', start) + 3));
+    ctx.Scene_Map.prototype.update = function () { this.interpreter.updateChild(); };
+    ctx.OmoriPersistence.install();
+
+    function enterSavedMap() {
+        const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+        menu.loadGame();
+        menu.terminate();
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        map.interpreter = new ctx.Game_Interpreter();
+        map.start();
+        ctx.SceneManager._sceneStarted = true;
+        return map;
+    }
+
+    const broken = enterSavedMap();
+    broken.interpreter._childInterpreter = {};
+    try { broken.update(); } catch (error) { ctx.SceneManager.catchException(error); }
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
+    assert.equal(broken.released, true);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(files.get(2), 'original bytes');
+
+    const healthy = enterSavedMap();
+    healthy.update();
+    assert.equal(ctx.$gameParty.id, 2);
+    assert.throws(() => ctx.SceneManager.catchException(Error('later error')), /later error/);
+    assert.equal(ctx.SceneManager._scene, healthy);
+});
+
 test('a broken destination tileset abandons a pending load and cannot poison later image loads', () => {
     const {ctx, files, read, liveParty} = ordinaryLoadFixture();
     const filename = 'js/rpg_core.js';
@@ -497,6 +532,7 @@ test('a broken destination tileset abandons a pending load and cannot poison lat
     replacement._loadingState = 'loaded';
     const loadedMap = ctx.SceneManager._scene;
     loadedMap.start();
+    loadedMap.update();
     // An image requested during ordinary active gameplay still offers Retry.
     ctx.ResourceHandler._defaultRetryInterval = [];
     const gameplayImage = 'img/pictures/QA-gameplay.png';
@@ -505,6 +541,92 @@ test('a broken destination tileset abandons a pending load and cannot poison lat
     assert.equal(ctx.SceneManager._stopped, true);
     assert.equal(ctx.ResourceHandler.exists(), true);
     assert.equal(ctx.Graphics.loadingError, gameplayImage);
+});
+
+test('a failed Toast Grave note restores the previous session and cancels the abandoned map audio', () => {
+    const {ctx, files, read, liveParty} = ordinaryLoadFixture();
+    const coreName = 'js/rpg_core.js';
+    const core = transform(coreName, source(coreName));
+    const pluginName = 'js/plugins/Aetherflow_PreloadEverything.js';
+    const plugin = transform(pluginName, source(pluginName));
+    const timers = [];
+    const requests = [];
+    Object.assign(ctx, {
+        Aetherflow: {Param: {AudioCacheSize: 20000000}, Preload: {}},
+        Utils: {generateRuntimeId: () => 1},
+        Decrypter: {hasEncryptedAudio: false},
+        setTimeout(callback) {timers.push(callback); return callback;},
+        clearTimeout(callback) {
+            const index = timers.indexOf(callback);
+            if (index >= 0) timers.splice(index, 1);
+        },
+        XMLHttpRequest: class {
+            open(method, url) {this.url = url;}
+            send() {requests.push(this);}
+            abort() {this.aborted = true; this.onerror();}
+            respond(status) {this.status = status; this.response = new ArrayBuffer(16); this.onload();}
+        }
+    });
+    Object.assign(ctx.AudioManager, {_path: 'audio/', _seBuffers: [], _staticBuffers: [], audioFileExt: () => '.ogg'});
+    Object.assign(ctx.Graphics, {printLoadingError(url) {this.loadingError = url;}});
+    ctx.SceneManager.stop = function () {this._stopped = true;};
+    read(core.slice(core.indexOf('function ResourceHandler()')));
+    read(core.slice(core.indexOf('function WebAudio()'), core.indexOf('function Html5Audio()')));
+    ctx.WebAudio._initialized = true;
+    ctx.WebAudio._context = {decodeAudioData(_, done) {done({duration: 1});}};
+    ctx.WebAudio.prototype._readLoopComments = function () {};
+    read(plugin.slice(plugin.indexOf('function AudioCache()'), plugin.indexOf('Aetherflow.Preload.DataManager_onLoad =')));
+    const plugins = vm.runInNewContext(source('js/plugins.js') + '\n$plugins');
+    const entries = JSON.parse(plugins.find(item => item.name === 'Aetherflow_PreloadEverything').parameters.PreloadMaps);
+    const toastGrave = entries.map(entry => JSON.parse(entry)).find(map => map.MapId === '334');
+    ctx.Aetherflow.Preload.MapContainers = [{MapId: 334, Audio: JSON.parse(toastGrave.Audio)}];
+    ctx.$gameMap = {mapId: () => 334};
+    const preload = plugin.indexOf('Scene_Map.prototype.preloadAssets =');
+    read(plugin.slice(preload, plugin.indexOf('\n};', preload) + 3));
+    ctx.OmoriPersistence.install();
+
+    function loadSavedMap() {
+        const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+        menu.loadGame();
+        menu.terminate();
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        map.preloadAssets();
+        return map;
+    }
+    const existing = ctx.AudioManager.reserveSe('SE_dig');
+    const brokenMap = loadSavedMap();
+    const note = 'audio/se/toast_C.ogg';
+    const failed = requests.find(request => request.url === note);
+    failed.respond(404);
+    for (let attempt = 0; attempt < 3; attempt++) {
+        timers.shift()();
+        requests.at(-1).respond(404);
+    }
+
+    assert.equal(brokenMap.released, true);
+    assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriFile);
+    assert.equal(ctx.$gameParty, liveParty);
+    assert.equal(files.get(2), 'original bytes');
+    assert.equal(ctx.ResourceHandler.exists(), false);
+    assert.equal(ctx.AudioManager._cache.get(note), null);
+    assert.equal(ctx.AudioManager._cache.get('audio/se/SE_dig.ogg'), existing);
+    assert.ok(requests.filter(request => request.url !== note && request !== requests[0]).every(request => request.aborted));
+    requests[0].respond(200);
+    assert.equal(ctx.AudioManager.isReady(), true);
+
+    const count = requests.length;
+    const loadedMap = loadSavedMap();
+    assert.equal(requests.length - count, 17);
+    for (const request of requests.slice(count)) request.respond(200);
+    assert.equal(ctx.AudioManager.isReady(), true);
+    loadedMap.start();
+    loadedMap.update();
+    ctx.ResourceHandler._defaultRetryInterval = [];
+    ctx.AudioManager.reserveSe('SE_light_match');
+    requests.at(-1).respond(404);
+    assert.equal(ctx.SceneManager._scene, loadedMap);
+    assert.equal(ctx.ResourceHandler.exists(), true);
 });
 
 test('a settings write failure leaves the original language and document active until a retry succeeds', () => {

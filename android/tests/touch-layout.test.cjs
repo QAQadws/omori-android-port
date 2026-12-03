@@ -422,6 +422,64 @@ test('a pending resource retry does not queue taps on the game canvas', browserT
     assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
 });
 
+test('opening and closing the touch editor consumes held and queued gamepad input', browserTestOptions, async t => {
+    const root = path.resolve(__dirname, '../..');
+    const core = fs.readFileSync(path.join(root, 'js/rpg_core.js'), 'utf8');
+    const stockInput = core.slice(core.indexOf('function Input()'), core.indexOf('function TouchInput()'));
+    const bridge = fs.readFileSync(path.join(root, 'android/port/gamepad.js'), 'utf8');
+    const {evaluate, resize, tap, send} = await openFixture(t);
+    await resize(800, 400);
+    await evaluate(stockInput + `
+        window.SceneManager = {};
+        window.Graphics = {};
+        window.ResourceHandler = {exists:()=>false};
+        window.ConfigManager = {};
+        window.LanguageManager = {};
+        window.Bitmap = class {};
+        window.Sprite_InputButton = class {};
+        window.Window_OmoMenuOptionsControls = class {};
+        Input.gamepadMapper[1] = 'escape';
+    ` + bridge + `
+        OmoriGamepad.install();
+        Input.clear();
+        window.native = (mask, x) => OmoriGamepad.updateNativePad(23, 'Fixture pad', mask, x, 0);
+        window.gameplayActions = () => {
+            Input.update();
+            return ['ok','right','cancel'].map(name=>Input.isPressed(name));
+        };
+    `);
+
+    await evaluate('native(1, 1)');
+    assert.deepEqual(await evaluate('gameplayActions()'), [true, true, false]);
+    await tap('.layout-toggle');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), true);
+    await evaluate('native(1, 1)');
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false]);
+
+    // A direction held inside the editor and a quick Confirm before touching Done.
+    await evaluate('native(0, 0); native(1, 1); native(0, 1)');
+    await tap('.layout-done');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false);
+    await evaluate('native(0, 1)');
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false]);
+    await evaluate('native(0, 0); native(1, 1)');
+    assert.deepEqual(await evaluate('gameplayActions()'), [true, true, false]);
+    await evaluate('native(0, 0)');
+
+    await tap('.layout-toggle');
+    await evaluate('native(1, 0); window.dispatchEvent(new Event("omori-back"))');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false]);
+    await evaluate('native(0, 0)');
+
+    await tap('.layout-toggle');
+    await evaluate('native(1, 0)');
+    await send('Input.dispatchKeyEvent', {type:'rawKeyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    await send('Input.dispatchKeyEvent', {type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false);
+    assert.deepEqual(await evaluate('gameplayActions()'), [false, false, false]);
+});
+
 test('default utilities and shoulders occupy two adjacent top rows', browserTestOptions, async t => {
     const {evaluate, point, tap, resize} = await openFixture(t);
     const selectors = [faceButton(4), faceButton(5), faceButton(8), '.layout-toggle', '.visibility-toggle'];

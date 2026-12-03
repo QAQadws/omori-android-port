@@ -7,6 +7,19 @@ const cjkText = /[\p{Script=Han}\u3000-\u303f\uff01-\uff60]/u;
 const literal = /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`/g;
 const logExpression = /^\s*(?:eval:\s*)?(?:(?:BattleManager(?:\._logWindow)?|SceneManager\._scene\._logWindow)\.(?:addText\(|push\(["']addText["'],)|Gamefall\.OmoriFixes\.parseNoStateChange\(|var (?:msg|text) = user\.name\(\) \+)/;
 
+function adaptReleaseEnergySkills(source) {
+    const skills = JSON.parse(source);
+    const nameCheck = 'target.name() === "SPACE EX-HUSBAND"';
+    // Space Ex-Husband changes database entries between phases and has a localized display name.
+    const bossCheck = 'target.isEnemy() && [402, 403, 404, 405].includes(target.enemyId())';
+    for (const id of [53, 54, 55]) {
+        const skill = skills[id];
+        if (!skill?.note?.includes(nameCheck)) throw Error('Cannot locate the Release Energy formula in skill ' + id);
+        skill.note = skill.note.replace(nameCheck, bossCheck);
+    }
+    return JSON.stringify(skills);
+}
+
 function messageShape(line) {
     return line.trim().replace(literal, token => {
         const controls = token.match(/\$\{[^}]*\}|\\\\\w+\[\d+\]/g) || [];
@@ -89,4 +102,4 @@ function stageEnglishBattle({game, source, write}) {
     }
 }
 
-module.exports = {stageEnglishBattle, translateBattleNote};
+module.exports = {adaptReleaseEnergySkills, stageEnglishBattle, translateBattleNote};
