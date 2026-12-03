@@ -3,14 +3,14 @@
     'use strict';
 
     const symbols = ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu',
-        'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Guide'];
+        'LS', 'RS', 'Up', 'Down', 'Left', 'Right', 'Guide', 'C', 'Z'];
     const actionNames = {
         ok: ['确认', 'Confirm'], escape: ['取消 / 菜单', 'Back / Menu'],
         shift: ['冲刺', 'Run'], tag: ['换人', 'Tag'], pageup: ['上一页', 'Previous page'],
         pagedown: ['下一页', 'Next page'], tab: ['切换', 'Switch'], control: ['快进', 'Fast forward'],
         up: ['上', 'Up'], down: ['下', 'Down'], left: ['左', 'Left'], right: ['右', 'Right']
     };
-    const extraButtons = [6, 7, 9, 10, 11, 16];
+    const extraButtons = [6, 7, 9, 10, 11, 16, 17, 18];
     const buttons = new Map();
     const contacts = new Map();
     let controls, visibilityToggle, leftPad, layout;
@@ -214,8 +214,8 @@
         installGameTouches();
         leftPad = makeGroup(controls, 'direction-pad', [12, 14, 15, 13], 'dpad');
         makeGroup(controls, 'face-pad', [3, 2, 1, 0], 'facepad');
-        makeGroup(controls, 'shoulders left-shoulder', [4, 8, 6, 10, 16]);
-        makeGroup(controls, 'shoulders right-shoulder', [5, 7, 9, 11]);
+        makeGroup(controls, 'shoulders left-shoulder', [4, 8, 6, 10, 16, 17]);
+        makeGroup(controls, 'shoulders right-shoulder', [5, 7, 9, 11, 18]);
         const tools = document.createElement('div');
         tools.className = 'control-tools';
         controls.appendChild(tools);

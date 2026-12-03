@@ -79,9 +79,12 @@
         const members = save.party._actors.map(actorId => save.actors._data[actorId]).filter(Boolean);
         const actor = members[0];
         const map = save.map;
-        let location = map._overrideDisplayName;
+        const mapId = map.mapId();
+        // Match the real save screen's Game_Map.displayName() precedence.
+        const mapNames = LanguageManager.getMessageData('XX_BLUE.Map_Display_Names') || {};
+        let location = mapNames[mapId] || map._overrideDisplayName;
         if (!location) {
-            const key = 'data/Map' + String(map.mapId()).padStart(3, '0') + '.json';
+            const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
             const data = OmoriHost.readText(key);
             location = data ? JSON.parse(data).displayName : '';
         }
@@ -114,6 +117,7 @@
             !record(contents.selfSwitches._data) || !Array.isArray(contents.switches._data) ||
             !Array.isArray(contents.variables._data) || !Array.isArray(contents.actors._data) ||
             !Array.isArray(contents.party._actors) || !Array.isArray(contents.map._events) ||
+            !Array.isArray(contents.map._vehicles) || contents.map._vehicles.some(vehicle => !(vehicle instanceof Game_Vehicle)) ||
             contents.map._events.some(event => event != null && !(event instanceof Game_Event)) ||
             !(contents.map._interpreter instanceof Game_Interpreter) ||
             !(contents.player._followers instanceof Game_Followers) || !Array.isArray(contents.player._followers._data)) {
@@ -122,6 +126,57 @@
         const id = contents.player.isTransferring() ? contents.player.newMapId() : contents.map.mapId();
         if (!Number.isInteger(id) || id < 1 || !OmoriHost.exists('data/Map' + String(id).padStart(3, '0') + '.json')) {
             throw new Error('Invalid map in save: ' + id);
+        }
+    }
+
+    let checkpoint;
+
+    function captureSession() {
+        const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
+            .map(name => [name, window[name]]);
+        const previousId = DataManager._lastAccessedId;
+        return () => {
+            for (const [name, value] of live) window[name] = value;
+            DataManager._lastAccessedId = previousId;
+        };
+    }
+
+    function abandonCheckpoint(manager, error) {
+        const failed = checkpoint;
+        checkpoint = undefined;
+        console.warn('Could not resume the Hangman checkpoint', error);
+        if (failed.scene && manager._scene === failed.scene) {
+            // A partially created Scene_Map cannot run its normal terminate hook.
+            manager._scene = null;
+            manager._sceneStarted = false;
+            failed.scene.detachReservation();
+            ImageManager.clearRequest();
+        }
+        failed.restore();
+        Graphics.frameCount = failed.frameCount;
+        AudioManager.stopAll();
+        manager.goto(Scene_OmoriTitleScreen);
+    }
+
+    function resumeHangmanCheckpoint(boot) {
+        if (!StorageManager.exists(44)) return;
+        const restore = captureSession();
+        const frameCount = Graphics.frameCount;
+        if (!DataManager.loadGame(44)) return;
+
+        checkpoint = {restore, frameCount, scene: null};
+        try {
+            boot.fadeOutAll();
+            if ($gameSystem.versionId() !== $dataSystem.versionId) {
+                if (!$gamePlayer.isTransferring()) $gamePlayer.reserveTransfer($gameMap.mapId(), $gamePlayer.x, $gamePlayer.y);
+                $gamePlayer.requestMapReload();
+            }
+            Graphics.frameCount = $gameSystem._framesOnSave || frameCount;
+            SceneManager.goto(Scene_Map);
+            checkpoint.scene = SceneManager._nextScene;
+            boot._loadSuccess = true;
+        } catch (error) {
+            abandonCheckpoint(SceneManager, error);
         }
     }
 
@@ -150,11 +205,19 @@
         DataManager.isThisGameFile = function (id) {
             return id === 44 ? StorageManager.exists(id) : isGameFile.call(this, id);
         };
+        const catchException = SceneManager.catchException;
+        SceneManager.catchException = function (error) {
+            if (checkpoint && checkpoint.scene && checkpoint.scene === this._scene) {
+                abandonCheckpoint(this, error);
+                return;
+            }
+            return catchException.call(this, error);
+        };
         const startMap = Scene_Map.prototype.start;
         Scene_Map.prototype.start = function () {
             startMap.call(this);
-            if ($gameTemp._consumeHangmanSave) {
-                delete $gameTemp._consumeHangmanSave;
+            if (checkpoint && checkpoint.scene === this) {
+                checkpoint = undefined;
                 try {
                     StorageManager.remove(44);
                 } catch (error) {
@@ -172,18 +235,13 @@
         };
         const loadGame = DataManager.loadGame;
         DataManager.loadGame = function (id) {
-            const live = Object.keys(window).filter(name => name === '$eventData' || /^\$game[A-Z]/.test(name))
-                .map(name => [name, window[name]]);
-            const previousId = this._lastAccessedId;
+            const restore = captureSession();
             let loaded = false;
             try {
                 loaded = loadGame.call(this, id);
                 return loaded;
             } finally {
-                if (!loaded) {
-                    for (const [name, value] of live) window[name] = value;
-                    this._lastAccessedId = previousId;
-                }
+                if (!loaded) restore();
             }
         };
 
@@ -222,5 +280,5 @@
         };
     }
 
-    window.OmoriPersistence = {install, installCutscenes, saveHangmanCheckpoint};
+    window.OmoriPersistence = {install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint};
 })();

@@ -100,6 +100,43 @@
         }));
     }
 
+    const callEventMaps = new Map();
+    const emptyCallEventMap = {events: []};
+    let loadedMapId;
+
+    function callEventMap(mapId) {
+        // The currently published map already contains its own event pages.
+        if (mapId === loadedMapId && window.$dataMap) return window.$dataMap;
+        let entry = callEventMaps.get(mapId);
+        if (!entry) {
+            const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
+            if (mapId <= 0 || !host.exists(key)) return emptyCallEventMap;
+            entry = {map: null, failed: false};
+            const retry = ResourceHandler.createLoader(key, read);
+            entry.retry = retry;
+            callEventMaps.set(mapId, entry);
+            read();
+
+            async function read() {
+                try {
+                    const map = JSON.parse(await readAsset(key));
+                    if (!map || !Array.isArray(map.events)) throw new Error('Invalid event map: ' + key);
+                    entry.map = map;
+                } catch (error) {
+                    console.error(error);
+                    entry.failed = true;
+                }
+            }
+        }
+        // Let the waiting command schedule a retry. A read that failed after
+        // leaving the scene must not pause the destination with its error.
+        if (entry.failed) {
+            entry.failed = false;
+            entry.retry();
+        }
+        return entry.map;
+    }
+
     const fs = {
         existsSync(file) { return host.exists(normalize(file)); },
         readdirSync(directory) {
@@ -193,6 +230,7 @@
         }
         DataManager.loadMapData = function (mapId) {
             const request = ++generation;
+            loadedMapId = undefined;
             this.unloadTiledMapData();
             this._mapLoader = false;
             if (mapId <= 0) {
@@ -227,6 +265,7 @@
                 window.$dataMap = data;
                 manager._tempTiledData = tiled;
                 manager.onLoad(data);
+                loadedMapId = mapId;
                 manager._tiledLoaded = true;
                 manager._mapLoader = true;
                 Graphics.endLoading();
@@ -312,5 +351,5 @@
         });
     }
 
-    window.OmoriAndroid = { install, start, loadEventTemplate };
+    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap };
 })();

@@ -2,9 +2,12 @@
 (function () {
     'use strict';
 
+    const additionalBindings = {17: 'SEVENTEEN17', 18: 'EIGHTEEN18'};
+    const additionalLabels = {17: 'C', 18: 'Z'};
+
     function makeController(index, id) {
         return {index, id, mapping: 'standard', connected: true, mask: 0, suppressed: 0, pendingPresses: 0,
-            axes: [0, 0], buttons: Array.from({length: 17}, () => ({pressed: false}))};
+            axes: [0, 0], buttons: Array.from({length: 19}, () => ({pressed: false}))};
     }
 
     // Slot 0 is touch, odd slots are browser devices, positive even slots are Android devices.
@@ -19,7 +22,8 @@
     const opposite = {left: 'right', right: 'left', up: 'down', down: 'up'};
     // Right stick click first. Keep the D-pad for navigation and Guide for Android.
     const shortcutCandidates = [11, 10, 9, 7, 6, 8, 4, 5, 3, 2, 1, 0];
-    const unusedActions = new Set(['SIX6', 'SEVEN7', 'NINE9', 'TEN10', 'ELEVEN11', 'SIXTEEN16']);
+    const unusedActions = new Set(['SIX6', 'SEVEN7', 'NINE9', 'TEN10', 'ELEVEN11', 'SIXTEEN16',
+        ...Object.values(additionalBindings)]);
     const releasedButton = {pressed: false};
     const pressedButton = {pressed: true};
     let installed = false;
@@ -345,13 +349,15 @@
 
     function installHints() {
         ConfigManager.gamepadTips = true;
+        Input.gamepadMapper = Object.assign({}, additionalBindings, Input.gamepadMapper);
         const buttons = Object.assign({}, Input.gamepadMapper);
         const keys = Object.assign({}, Input.keyMapper);
         const actions = Object.keys(buttons).map(key => buttons[key]).filter(name => !unusedActions.has(name));
         const apply = ConfigManager.applyData;
         ConfigManager.applyData = function (config) {
             apply.call(this, config);
-            Input.gamepadMapper = completeBindings(Input.gamepadMapper, buttons, actions, true);
+            const bindings = completeBindings(Input.gamepadMapper, buttons, actions, true);
+            Input.gamepadMapper = Object.assign({}, additionalBindings, bindings);
             Input.keyMapper = completeBindings(Input.keyMapper, keys, actions, false);
             // Earlier APKs always saved the desktop default. Once the Android
             // profile is saved, honour the player's choice, including keyboard.
@@ -367,12 +373,47 @@
         const defaultMap = ConfigManager.setDefaultGamepadKeyMap;
         ConfigManager.setDefaultGamepadKeyMap = function () {
             defaultMap.call(this);
+            Object.assign(Input.gamepadMapper, additionalBindings);
             refreshControls();
+        };
+        const inputName = LanguageManager.getInputName;
+        LanguageManager.getInputName = function (type, code) {
+            return (type === 'gamepad' && additionalLabels[code]) || inputName.apply(this, arguments);
+        };
+        // C/Z have no frames in the original gamepad atlas. Use the matching
+        // letter from the bundled key atlas wherever a gamepad hint is drawn.
+        const keyIcon = Bitmap.prototype.drawKeyIcon;
+        Bitmap.prototype.drawKeyIcon = function (code, x, y, type = this.defaultInputIcons(), side) {
+            const label = type === 'gamepadBlack24' && additionalLabels[code];
+            if (label) return keyIcon.call(this, label.charCodeAt(0), x, y, 'keyboardBlack24', side);
+            return keyIcon.call(this, code, x, y, type, side);
+        };
+        const alignedIcon = Bitmap.prototype.drawAlginedKeyIcon;
+        Bitmap.prototype.drawAlginedKeyIcon = function (code, x, y, width, height, align, type = this.defaultInputIcons(), side) {
+            const label = type === 'gamepadBlack24' && additionalLabels[code];
+            if (label) return alignedIcon.call(this, label.charCodeAt(0), x, y, width, height, align, 'keyboardBlack24', side);
+            return alignedIcon.call(this, code, x, y, width, height, align, type, side);
+        };
+        function useLetterFrame(sprite, type) {
+            const label = type === 'gamepadBlack24' && additionalLabels[sprite._inputKey];
+            if (!label) return;
+            const atlas = LanguageManager.languageData().text.System.InputIcons.keyboardBlack24;
+            sprite.bitmap = ImageManager.loadSystem('Input/' + atlas.source);
+            sprite._iconRects = sprite.bitmap.keyIconRects(label.charCodeAt(0), 'keyboardBlack24');
+            sprite.refreshFrame();
+        }
+        const setupKey = Sprite_InputButton.prototype.setupKey;
+        Sprite_InputButton.prototype.setupKey = function (code, type = this._inputType, gamepad) {
+            const result = setupKey.call(this, code, type, gamepad);
+            useLetterFrame(this, type);
+            return result;
         };
         const setup = Sprite_InputButton.prototype.setupInput;
         Sprite_InputButton.prototype.setupInput = function (input, type, gamepad) {
             if (type === undefined && ConfigManager.gamepadTips) type = 'gamepadBlack24';
-            return setup.call(this, input, type, gamepad);
+            const result = setup.call(this, input, type, gamepad);
+            useLetterFrame(this, type);
+            return result;
         };
     }
 

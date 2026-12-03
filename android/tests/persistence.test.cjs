@@ -14,7 +14,9 @@ function fixture() {
     const files = new Map(), times = new Map();
     let full = false;
     const ctx = vm.createContext({
-        console: {warn() {}}, Scene_Map: class { start() {} }, $gameTemp: {},
+        console: {warn() {}}, Scene_Map: class { start() {} detachReservation() {this.released = true;} }, $gameTemp: {},
+        SceneManager: { catchException(error) {throw error;} }, Scene_OmoriTitleScreen: class {},
+        LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
         $dataSystem: {gameTitle: 'OMORI'}, $dataActors: [null, {id: 1}],
         StorageManager: {
             load: id => lz.decompressFromBase64(files.get(id) || ''),
@@ -28,7 +30,7 @@ function fixture() {
         },
         OmoriHost: {
             saveModified: p => times.get(Number(p.slice(5))) || 0,
-            readText: p => p === 'data/Map092.json' ? '{"displayName":"FOREST PLAYGROUND"}' : null
+            readText: p => p === 'data/Map096.json' ? source(p) : null
         },
         ConfigManager: {applyData(config) {this.applied = config;}, save() {if (full) throw Error('ENOSPC');}},
         Gamefall: {PermanentData: {}, OmoriFixes: {Print_Something_Txt() {if (full) throw Error('ENOSPC');}}},
@@ -119,7 +121,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.$dataSystem = JSON.parse(source('data/System.json'));
     ctx.PluginManager = {parameters: () => ({})};
     ctx.Utils = {isOptionValid: () => false};
-    ctx.ImageManager = {isObjectCharacter: () => false};
+    ctx.ImageManager = {isObjectCharacter: () => false, clearRequest() {}};
     ctx.Graphics = {frameCount: 1};
     ctx.console.error = () => {};
     ctx.OmoriHost.exists = key => fs.existsSync(path.join(root, key));
@@ -167,11 +169,18 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     const yin = transform('js/plugins/YIN_OmoriFixes.js', source('js/plugins/YIN_OmoriFixes.js'));
     let target;
     ctx.Scene_Boot = class {start() {target = 'title';} fadeOutAll() {}};
-    ctx.SceneManager = {goto: scene => {target = scene;}};
+    ctx.SceneManager.goto = scene => {target = scene; ctx.SceneManager._nextScene = new scene();};
     read(yin.slice(yin.indexOf('var yin_titlecrashload_initialize ='), yin.indexOf('// Cursor on continue')));
     new ctx.Scene_Boot().start();
     assert.equal(target, 'title');
     assert.equal(files.get(44), checkpoint);
+    const noVehicles = JSON.parse(saved);
+    noVehicles.map._vehicles = null;
+    set(44, JSON.stringify(noVehicles));
+    const damagedCheckpoint = files.get(44);
+    new ctx.Scene_Boot().start();
+    assert.equal(target, 'title');
+    assert.equal(files.get(44), damagedCheckpoint);
     for (const damage of [
         () => '{',
         data => { delete data.player; },
@@ -205,12 +214,31 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     assert.equal(ctx.$gamePlayer.newMapId(), 99);
     assert.equal(ctx.$eventData.hasCategory('eventcon'), false);
     assert.equal(ctx.$gameSelfVariables.value([99, 6]), 0);
+
+    // A save can still fail in a plugin or a later scene initializer after deserialization.
+    // Such a checkpoint stays on disk and even a failed Scene_Map teardown cannot trap boot.
     set(44, saved);
+    const previous = ctx.$gameParty;
+    const oldFrame = ctx.Graphics.frameCount;
+    new ctx.Scene_Boot().start();
+    assert.equal(target, ctx.Scene_Map);
+    const partial = ctx.SceneManager._nextScene;
+    ctx.SceneManager._scene = partial;
+    ctx.SceneManager.catchException(Error('map plugin could not initialize'));
+    assert.equal(target, ctx.Scene_OmoriTitleScreen);
+    assert.equal(ctx.SceneManager._scene, null);
+    assert.equal(partial.released, true);
+    assert.equal(ctx.$gameParty, previous);
+    assert.equal(ctx.Graphics.frameCount, oldFrame);
+    assert.ok(files.has(44));
+    assert.ok(files.has(1));
+    assert.throws(() => ctx.SceneManager.catchException(Error('unrelated engine error')), /unrelated engine error/);
+
     new ctx.Scene_Boot().start();
     assert.equal(target, ctx.Scene_Map);
     assert.equal(ctx.Graphics.frameCount, 123);
     assert.ok(files.has(44));
-    new target().start();
+    ctx.SceneManager._nextScene.start();
     assert.ok(!files.has(44));
     assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
 });
@@ -240,11 +268,15 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     read(source('js/rpg_objects.js'));
     const plugin = source('js/plugins/Omori Save & Load.js');
     read(plugin.slice(plugin.indexOf('Game_Actor.prototype.faceSaveLoad ='), plugin.indexOf('function Scene_OmoriFile()')).split('_TDS_.OmoriSaveLoad.DataManager_makeSavefileInfo')[0]);
+    ctx.LanguageManager.getMessageData = key => {
+        assert.equal(key, 'XX_BLUE.Map_Display_Names');
+        return {96: '辽阔森林'};
+    };
     const json = read(`(()=>{
         const actor = Object.create(Game_Actor.prototype);
         Object.assign(actor,{_actorId:1,_level:9,_name:'OMORI',_characterName:'lead',_characterIndex:0,_faceName:'face',_faceIndex:0});
         const vars=new Game_Variables();vars._data[22]=1;vars._data[23]='PROLOGUE';
-        const map=Object.create(Game_Map.prototype);map._mapId=92;
+        const map=Object.create(Game_Map.prototype);map._mapId=96;
         return JsonEx.stringify({actors:{_data:[null,actor]},party:{_actors:[1]},variables:vars,map,system:{_playtime:123000}});
     })()`);
     set(1, json);
@@ -264,7 +296,7 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
         assert.equal(info[1].actorData.level, 9);
         assert.equal(info[1].chapter, 'PROLOGUE');
         assert.equal(info[1].worldIndex, 1);
-        assert.equal(info[1].location, 'FOREST PLAYGROUND');
+        assert.equal(info[1].location, '辽阔森林');
         assert.equal(info[1].playtime, '00:02:03');
         assert.equal(info[1].timestamp, 8777);
         assert.equal(info[3], undefined);
@@ -278,6 +310,16 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     assert.equal(ctx.DataManager.loadGlobalInfo()[2].timestamp, 5000);
     assert.equal(ctx.$gameParty, live);
     assert.equal(files.get(1), bytes);
+
+    const withOverride = read(`(() => {
+        const save = JsonEx.parse(${JSON.stringify(json)});
+        save.map._mapId = 17;
+        save.map._overrideDisplayName = 'A custom room';
+        return JsonEx.stringify(save);
+    })()`);
+    set(1, withOverride);
+    times.set(1, 8800);
+    assert.equal(ctx.DataManager.loadGlobalInfo()[1].location, 'A custom room');
 });
 
 test('Hangman waits for a durable checkpoint before exiting and accepts controller retry or cancel', () => {
@@ -336,8 +378,9 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     const start = plugin.indexOf('var yin_titlecrashload_initialize = Scene_Boot.prototype.start;');
     const end = plugin.indexOf('// Cursor on continue', start);
     let target;
-    Object.assign(ctx, {Scene_Boot: class {start() {} fadeOutAll() {}}, SceneManager: {goto: scene => { target = scene; }},
+    Object.assign(ctx, {Scene_Boot: class {start() {} fadeOutAll() {}},
         $gameSystem: {versionId: () => 3, _framesOnSave: 123}, $dataSystem: {versionId: 3}, Graphics: {}});
+    ctx.SceneManager.goto = scene => {target = scene; ctx.SceneManager._nextScene = new scene();};
     ctx.DataManager.loadGame = id => ctx.DataManager.isThisGameFile(id);
     ctx.StorageManager.remove = id => files.delete(id);
     read(plugin.slice(start, end));
@@ -345,7 +388,7 @@ test('the hidden checkpoint survives a missing global index and is consumed only
     assert.equal(target, ctx.Scene_Map);
     assert.equal(files.has(44), true);
     assert.equal(ctx.Graphics.frameCount, 123);
-    new target().start();
+    ctx.SceneManager._nextScene.start();
     assert.equal(files.has(44), false);
     assert.equal(ctx.DataManager.isThisGameFile(44), false);
 });

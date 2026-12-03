@@ -161,24 +161,37 @@
                 dx: Math.max(0, area.width - box.width), dy: Math.max(0, area.height - box.height)};
         }
 
-        // Preserve access to both recovery buttons even if a saved layout is used on a smaller phone.
-        function fit(x, y, area) {
+        function fit(x, y, area, reserved) {
             const right = area.left + area.dx, bottom = area.top + area.dy;
             x = clamp(x, area.left, right);
             y = clamp(y, area.top, bottom);
-            const reserved = tools.getBoundingClientRect();
-            if (x + area.width <= reserved.left || x >= reserved.right ||
-                y + area.height <= reserved.top || y >= reserved.bottom) return {x, y};
-            const alternatives = [
-                {x: reserved.left - area.width, y}, {x: reserved.right, y},
-                {x, y: reserved.top - area.height}, {x, y: reserved.bottom}
-            ].filter(p => p.x >= area.left && p.x <= right && p.y >= area.top && p.y <= bottom);
-            alternatives.sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y));
-            return alternatives[0] || {x, y};
+            const available = (px, py) => reserved.every(rect => px + area.width <= rect.left ||
+                px >= rect.right || py + area.height <= rect.top || py >= rect.bottom);
+            if (available(x, y)) return {x, y};
+            // Every nearest free position uses the intended coordinate or an
+            // obstacle edge on each axis. Combining both axes also finds gaps
+            // that cannot be reached by a single horizontal or vertical shift.
+            const columns = new Set([x]), rows = new Set([y]);
+            for (const rect of reserved) {
+                columns.add(clamp(rect.left - area.width, area.left, right));
+                columns.add(clamp(rect.right, area.left, right));
+                rows.add(clamp(rect.top - area.height, area.top, bottom));
+                rows.add(clamp(rect.bottom, area.top, bottom));
+            }
+            let nearest, bestDistance = Infinity;
+            for (const px of columns) for (const py of rows) {
+                const distance = (px - x) ** 2 + (py - y) ** 2;
+                if (distance < bestDistance && available(px, py)) {
+                    nearest = {x: px, y: py};
+                    bestDistance = distance;
+                }
+            }
+            return nearest;
         }
 
-        function relative(x, y, area) {
-            const point = fit(x, y, area);
+        function relative(x, y, area, pad = true) {
+            const point = (!pad && fit(x, y, area, [tools.getBoundingClientRect()])) ||
+                {x: clamp(x, area.left, area.left + area.dx), y: clamp(y, area.top, area.top + area.dy)};
             return {x: area.dx ? (point.x - area.left) / area.dx : 0,
                 y: area.dy ? (point.y - area.top) / area.dy : 0};
         }
@@ -209,13 +222,17 @@
             el.classList.add('is-positioned');
         }
 
+        function resetPosition(el) {
+            el.classList.remove('is-positioned');
+            el.style.removeProperty('--control-x');
+            el.style.removeProperty('--control-y');
+        }
+
         function updatePosition(id, el) {
             const pos = current.positions[id];
             let spacer = spacers.get(id);
             if (!pos) {
-                el.classList.remove('is-positioned');
-                el.style.removeProperty('--control-x');
-                el.style.removeProperty('--control-y');
+                resetPosition(el);
                 if (spacer) {
                     spacer.remove();
                     spacers.delete(id);
@@ -237,7 +254,34 @@
                 spacer.style.width = area.width + 'px';
                 spacer.style.height = area.height + 'px';
             }
-            place(el, fit(area.left + pos.x * area.dx, area.top + pos.y * area.dy, area));
+            const x = area.left + pos.x * area.dx, y = area.top + pos.y * area.dy;
+            place(el, fit(x, y, area, [tools.getBoundingClientRect()]) || {x, y});
+        }
+
+        function updatePositions() {
+            targets.forEach((el, id) => { if (!groupIds.includes(id)) updatePosition(id, el); });
+            if (root.classList.contains('is-collapsed')) return;
+            const reserved = [tools.getBoundingClientRect(), ...Array.from(
+                root.querySelectorAll('.shoulders button:not([hidden])'), el => el.getBoundingClientRect())];
+            for (const id of groupIds) {
+                const el = targets.get(id);
+                const pos = current.positions[id];
+                resetPosition(el);
+                // On narrow viewports, preserve the saved size by shifting first.
+                // Reduce it only when neither the default nor a moved pad fits.
+                for (const scale of [1, .85, .7, .55, .4]) {
+                    el.style.setProperty('--pad-scale', String(current.sizes[id] / 100 * scale));
+                    const box = el.getBoundingClientRect();
+                    const area = limits(el);
+                    const x = pos ? area.left + pos.x * area.dx : box.left;
+                    const y = pos ? area.top + pos.y * area.dy : box.top;
+                    const point = fit(x, y, area, reserved);
+                    if (!point) continue;
+                    if (pos || point.x !== box.left || point.y !== box.top) place(el, point);
+                    reserved.push(el.getBoundingClientRect());
+                    break;
+                }
+            }
         }
 
         function refresh() {
@@ -245,7 +289,7 @@
             applyOpacity();
             groupIds.forEach(applySize);
             migrateFacePosition();
-            targets.forEach((el, id) => updatePosition(id, el));
+            updatePositions();
         }
 
         function releaseDrag() {
@@ -300,8 +344,8 @@
                     const area = limits(el);
                     current.positions[id] = relative(before.left + (before.width - area.width) / 2,
                         before.top + (before.height - area.height) / 2, area);
-                    updatePosition(id, el);
                 }
+                updatePositions();
             });
         }
 
@@ -322,8 +366,9 @@
             event.stopPropagation();
             const {el, grabX, grabY} = moving;
             const area = limits(el);
-            current.positions[el.dataset.layoutId] = relative(event.clientX - grabX, event.clientY - grabY, area);
-            updatePosition(el.dataset.layoutId, el);
+            const id = el.dataset.layoutId;
+            current.positions[id] = relative(event.clientX - grabX, event.clientY - grabY, area, groupIds.includes(id));
+            updatePositions();
         }, true);
         for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
             root.addEventListener(type, event => {

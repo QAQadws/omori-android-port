@@ -35,6 +35,7 @@ function game() {
     const extraButtons = [];
     const ctx = vm.createContext({
         SceneManager: {}, ConfigManager: {}, KeyboardInput: {clear() {}},
+        LanguageManager: {getInputName: (type, index) => type + index},
         TouchInput: {isPressed: () => false, isTriggered: () => false},
         ResourceHandler: {exists: () => false}, navigator: {getGamepads: () => pads},
         OmoriControls: {refreshMapping() {}, setRemapping: state => extraButtons.push(state),
@@ -56,6 +57,8 @@ function game() {
         method(battle, 'Window_BattleLog.prototype.updateInputWait'),
         ...['onCommandOk', 'updateInputReplacement', 'makeOptionsList'].map(name =>
             method(options, 'Window_OmoMenuOptionsControls.prototype.' + name)),
+        'Bitmap.prototype.drawKeyIcon = function(code, x, y, type) { return [code, type]; };',
+        'Bitmap.prototype.drawAlginedKeyIcon = function(code, x, y, width, height, align, type) { return [code, type]; };',
         'Sprite_InputButton.prototype.setupInput = function(input,type = this._inputType) { this.type = type; };',
         'ConfigManager.setDefaultKeyboardKeyMap(); ConfigManager.setDefaultGamepadKeyMap();',
         bridge, 'OmoriGamepad.install(); Input.clear();'
@@ -679,4 +682,51 @@ test('the native options menu can rebind a short B tap, cancel capture, and rese
     assert.deepEqual(extraButtons, [true, false, true, false]);
     ConfigManager.setDefaultGamepadKeyMap();
     assert.equal(pad.action(0), 'ok');
+});
+
+test('Android C and Z have independent assignable slots that survive saving and reopening', () => {
+    const {Input, ConfigManager, LanguageManager, Bitmap, Window_OmoMenuOptionsControls, OmoriGamepad: pad} = game();
+    ConfigManager.applyData({gamepadInputMap: {0: 'ok', 1: 'escape', 2: 'shift'}});
+    assert.equal(pad.visibilityButton(), 11);
+    assert.equal(LanguageManager.getInputName('gamepad', 17), 'C');
+    assert.equal(LanguageManager.getInputName('gamepad', 18), 'Z');
+    assert.equal(LanguageManager.getInputName('keyboard', 17), 'keyboard17');
+    assert.deepEqual(Array.from(new Bitmap().drawKeyIcon(17, 0, 0, 'gamepadBlack24')), [67, 'keyboardBlack24']);
+    assert.deepEqual(Array.from(new Bitmap().drawAlginedKeyIcon(18, 0, 0, 24, 24, 'center', 'gamepadBlack24')),
+        [90, 'keyboardBlack24']);
+    const menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+        index: () => 1, _optionsList: [null, {key: 0}], _keyPromptWindow: {open() {}, close() {}},
+        makeOptionsList() {}, refresh() {}, select() {}, activate() {}
+    });
+    const send = mask => pad.updateNativePad(91, 'Six-button controller', mask, 0, 0);
+    menu.onCommandOk();
+    send(1 << 17);
+    send(0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(pad.action(17), 'ok');
+    menu._optionsList[1] = {key: 2};
+    menu.onCommandOk();
+    send(1 << 18);
+    send(0);
+    Input.update();
+    menu.updateInputReplacement();
+    assert.equal(pad.action(18), 'shift');
+    const saved = JSON.parse(JSON.stringify(ConfigManager.makeData()));
+    ConfigManager.setDefaultGamepadKeyMap();
+    ConfigManager.applyData(saved);
+    assert.equal(pad.action(17), 'ok');
+    assert.equal(pad.action(18), 'shift');
+    assert.equal(pad.visibilityButton(), 11);
+    send((1 << 17) | (1 << 18));
+    Input.update();
+    assert.equal(Input.isPressed('ok'), true);
+    assert.equal(Input.isPressed('shift'), true);
+    send(1 << 18);
+    Input.update();
+    assert.equal(Input.isPressed('ok'), false);
+    assert.equal(Input.isPressed('shift'), true);
+    ConfigManager.setDefaultGamepadKeyMap();
+    assert.equal(pad.action(17), 'SEVENTEEN17');
+    assert.equal(pad.action(18), 'EIGHTEEN18');
 });

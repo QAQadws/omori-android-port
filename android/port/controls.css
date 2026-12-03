@@ -324,6 +324,9 @@
     box-sizing: border-box;
     width: 270px;
     max-width: calc(100% - var(--left) - var(--right));
+    max-height: calc(100% - var(--top) - var(--top));
+    overflow-y: auto;
+    touch-action: pan-y;
     padding: 5px 12px;
     color: var(--ink);
     border: 1px solid var(--line);
@@ -350,6 +353,14 @@
 #omori-controls .layout-actions button + button { margin-left: 5px; }
 #omori-controls .layout-actions .layout-reset { margin-right: auto; margin-left: -6px; color: #c5c4c1; }
 #omori-controls .layout-actions .layout-done { font-weight: 600; background: var(--ink); color: #171717; }
+
+@media (max-height: 210px) {
+    #omori-controls .layout-panel { padding-top: 3px; padding-bottom: 3px; }
+    #omori-controls .layout-panel button { min-height: 32px; }
+    #omori-controls .layout-panel .layout-dock { min-height: 28px; }
+    #omori-controls .layout-range { min-height: 26px; }
+    #omori-controls .layout-range input { height: 25px; }
+}
 
 /* Earlier Android System WebViews support grid and CSS variables but cannot
    resolve clamp/min/max inside custom properties. Keep the touch targets sized. */

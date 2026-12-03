@@ -137,6 +137,94 @@ test('a cold Continue waits for shared event templates and resumes after a trans
     assert.equal(savedEvent.event().name, 'enemyForestBunny');
 });
 
+test('parallel CallEvent commands wait for their own map and share a read only for the same target', async () => {
+    const requests = new Map();
+    const {ctx} = game({
+        host: {exists: key => fs.existsSync(path.join(root, key))},
+        fetch: url => new Promise(resolve => {
+            assert.ok(!requests.has(url));
+            requests.set(url, () => resolve({ok: true, text: () => source(url.slice(1))}));
+        })
+    });
+    const read = text => vm.runInContext(text, ctx);
+    ctx.$gameMap = {mapId: () => 109};
+    read(source('js/rpg_objects.js'));
+    read('Game_Interpreter.requestImages = function() {};');
+    const file = 'js/plugins/YEP_CallEvent.js';
+    read(transform(file, source(file)));
+
+    const map = JSON.parse(source('data/Map109.json'));
+    function call(id, page, resumed) {
+        const list = map.events[id].pages[page - 1].list;
+        const index = list.findIndex(item => item.code === 356 && item.parameters[0].startsWith('CallEvent '));
+        assert.notEqual(index, -1);
+        const interpreter = new ctx.Game_Interpreter();
+        interpreter.setup(list, id);
+        interpreter._index = index;
+        // An older save might resume the rewound command with the old plugin's state.
+        if (resumed) interpreter._callEvent_Running = true;
+        interpreter.executeCommand();
+        assert.equal(interpreter._index, index);
+        return {interpreter, index};
+    }
+    const timer = call(2, 2);
+    const anotherTimer = call(2, 2);
+    const orange = call(9, 1, true);
+    assert.deepEqual([...requests.keys()], ['/data/Map108.json', '/data/Map006.json']);
+
+    function poll({interpreter}) {
+        assert.equal(interpreter.updateWaitCount(), true);
+        interpreter.executeCommand();
+    }
+    requests.get('/data/Map108.json')();
+    await tick();
+    poll(timer);
+    poll(anotherTimer);
+    poll(orange);
+    const timerList = JSON.parse(source('data/Map108.json')).events[2].pages[1].list;
+    assert.deepEqual(JSON.parse(JSON.stringify(timer.interpreter._childInterpreter._list)), timerList);
+    assert.equal(timer.interpreter._childInterpreter._list, anotherTimer.interpreter._childInterpreter._list);
+    assert.equal(orange.interpreter._childInterpreter, null);
+    assert.equal(orange.interpreter._index, orange.index);
+
+    requests.get('/data/Map006.json')();
+    await tick();
+    poll(orange);
+    const orangeNpc = JSON.parse(source('data/Map006.json')).events[86];
+    assert.equal(orangeNpc.name, 'ORAGNE JOE');
+    assert.deepEqual(JSON.parse(JSON.stringify(orange.interpreter._childInterpreter._list)), orangeNpc.pages[0].list);
+    assert.equal(orange.interpreter._index, orange.index + 1);
+});
+
+test('CallEvent retries an asset failure only while its command is waiting and uses the published map locally', async () => {
+    let available = false;
+    const requested = [];
+    const {ctx} = game({
+        host: {exists: key => /^data\/Map0(06|09).json$/.test(key)},
+        fetch: async url => {
+            requested.push(url);
+            if (!available) return {ok: false, status: 503};
+            return {ok: true, text: () => source(url.slice(1))};
+        }
+    });
+    const retry = [];
+    ctx.ResourceHandler.createLoader = (key, read) => () => retry.push([key, read]);
+    assert.equal(ctx.OmoriAndroid.callEventMap(6), null);
+    await tick();
+    assert.deepEqual(retry, []); // A late failure alone must not stop another scene.
+    assert.equal(ctx.OmoriAndroid.callEventMap(6), null);
+    assert.equal(ctx.OmoriAndroid.callEventMap(6), null);
+    assert.deepEqual(retry.map(([key]) => key), ['data/Map006.json']);
+    available = true;
+    await retry[0][1]();
+    assert.equal(ctx.OmoriAndroid.callEventMap(6).events[86].name, 'ORAGNE JOE');
+
+    await ctx.DataManager.loadMapData(9);
+    assert.equal(ctx.OmoriAndroid.callEventMap(9), ctx.$dataMap);
+    assert.equal(ctx.OmoriAndroid.callEventMap(5000).events.length, 0);
+    assert.deepEqual(requested, ['/data/Map006.json', '/data/Map006.json', '/data/Map009.json']);
+});
+
 test('MV transfers and reopening a saved map run the original onLoad aliases and Tiled readiness check', async () => {
     const requested = [];
     const {ctx} = game({fetch: async url => {

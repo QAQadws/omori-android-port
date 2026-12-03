@@ -112,6 +112,9 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             case KeyEvent.KEYCODE_DPAD_DOWN_LEFT: return (1 << 13) | (1 << 14);
             case KeyEvent.KEYCODE_DPAD_DOWN_RIGHT: return (1 << 13) | (1 << 15);
             case KeyEvent.KEYCODE_BUTTON_MODE: return 1 << 16;
+            // Keep named C/Z distinct from the standard and numbered HID slots.
+            case KeyEvent.KEYCODE_BUTTON_C: return 1 << 17;
+            case KeyEvent.KEYCODE_BUTTON_Z: return 1 << 18;
             default: return 0;
         }
     }

@@ -11,6 +11,7 @@ const script = fs.readFileSync(path.join(__dirname, '../port/media.js'), 'utf8')
 const coreFile = 'js/rpg_core.js';
 const originalCore = fs.readFileSync(path.join(__dirname, '../..', coreFile), 'utf8');
 const core = transform(coreFile, originalCore);
+const yspScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YSP_VideoPlayer.js'), 'utf8');
 
 function methods(source, begin, end) {
     return source.slice(source.indexOf(begin), source.indexOf(end, source.indexOf(begin)));
@@ -19,17 +20,21 @@ function methods(source, begin, end) {
 function movie() {
     const listeners = new Map();
     return {
-        paused: true, ended: false, currentTime: 0, duration: 15, plays: 0, pauses: 0, loads: 0,
+        paused: true, ended: false, currentTime: 0, duration: 15, plays: 0, pauses: 0, loads: 0, urls: [],
         networkState: 0, NETWORK_NO_SOURCE: 3,
         play() { this.plays++; this.paused = false; return Promise.resolve(); },
         pause() { this.pauses++; this.paused = true; },
-        load() { this.loads++; this.currentTime = 0; this.paused = true; },
+        load() { this.loads++; this.currentTime = 0; this.paused = true; this.ended = false; this.urls.push(this.src); },
+        removeAttribute(name) { delete this[name]; },
         addEventListener(name, fn) {
             if (!listeners.has(name)) listeners.set(name, new Set());
             listeners.get(name).add(fn);
         },
-        removeEventListener(name, fn) { listeners.get(name).delete(fn); },
-        emit(name) { for (const fn of listeners.get(name) || []) fn(); }
+        removeEventListener(name, fn) { listeners.get(name)?.delete(fn); },
+        emit(name) {
+            for (const fn of listeners.get(name) || []) fn();
+            this['on' + name]?.();
+        }
     };
 }
 
@@ -50,22 +55,28 @@ function game() {
         suspend() { this.calls.push('suspend'); this.state = 'suspended'; return Promise.resolve(); },
         resume() { this.calls.push('resume'); this.state = 'running'; return Promise.resolve(); }
     };
-    const sprites = {};
-    const textures = new Map();
-    const player = {
-        loadVideo(name) {
-            if (!textures.has(name)) {
-                textures.set(name, {baseTexture: {source: movie(), hasLoaded: false,
-                    _onCanPlay() { this.hasLoaded = true; }}});
-            }
-            return textures.get(name);
+    const cache = new Set();
+    const PIXI = {
+        Sprite: class {
+            constructor(texture) { this.texture = texture; }
+            addChild(child) { child.parent = this; }
+            removeChild(child) { assert.equal(child.parent, this); child.parent = null; }
+            destroy() { this._destroyed = true; this.texture = null; }
         },
-        newVideo(name, id) { return sprites[id] = {texture: textures.get(name)}; },
-        releaseVideo(name) { textures.delete(name); },
-        isReady() { return Array.from(textures.values()).every(t => t.baseTexture.hasLoaded); },
-        getVideoMap: () => sprites,
-        getVideoById: id => sprites[id],
-        stopVideoById(id) { sprites[id].texture.baseTexture.source.pause(); delete sprites[id]; }
+        Texture: {fromVideo(url) {
+            const source = movie();
+            source.src = url;
+            const baseTexture = {source, hasLoaded: false, _onCanPlay() { this.hasLoaded = true; }};
+            cache.add(baseTexture);
+            return {baseTexture, destroy(destroyBase) {
+                assert.equal(destroyBase, true);
+                cache.delete(this.baseTexture);
+                source.removeAttribute('src');
+                source.load();
+                this.baseTexture.source = null;
+                this.baseTexture = null;
+            }};
+        }}
     };
     const WebAudio = {_context: audio, unlocked: 0, _onTouchStart() { this.unlocked++; }};
     const Graphics = {
@@ -76,28 +87,39 @@ function game() {
         printLoadingError(url) { this.loadingError = url; },
         eraseLoadingError() { this.loadingError = null; }
     };
-    const SceneManager = {_scene: {_spriteset: {addVideo() {}}},
+    class Spriteset_Base extends PIXI.Sprite { createUpperLayer() {} }
+    function scene() {
+        const _spriteset = new Spriteset_Base();
+        _spriteset.createUpperLayer();
+        return {_spriteset};
+    }
+    const SceneManager = {changeScene() { this._scene = scene(); },
         stop() { this.stopped = true; }, resume() { this.stopped = false; }};
     const scheduled = [];
     const window = {};
-    const context = vm.createContext({window, document, Graphics, SceneManager, WebAudio,
-        ysp: {VideoPlayer: player}, setTimeout: callback => scheduled.push(callback)});
+    const context = vm.createContext({window, document, Graphics, SceneManager, WebAudio, PIXI,
+        Sprite: PIXI.Sprite, Spriteset_Base,
+        setTimeout: callback => scheduled.push(callback)});
+    vm.runInContext(yspScript, context);
+    context.ysp = window.ysp;
+    const player = window.ysp.VideoPlayer;
+    SceneManager.changeScene();
+    vm.runInContext(methods(core, 'Graphics.playVideo =', 'Graphics.isVideoPlaying ='), context);
     vm.runInContext(originalCore.slice(originalCore.indexOf('function ResourceHandler() {')), context);
     vm.runInContext(script, context);
     const media = window.OmoriAndroidMedia;
     media.install();
     WebAudio._setupEventHandlers();
     audio.calls.length = 0;
-    return {media, document, WebAudio, audio, Graphics, SceneManager, sprites, player, scheduled,
+    return {media, document, WebAudio, audio, Graphics, SceneManager, cache, player, scheduled,
         ResourceHandler: context.ResourceHandler};
 }
 
 test('opening the layout editor keeps audio and both movie clocks paused across Android focus changes', () => {
-    const {media, document, audio, WebAudio, Graphics, SceneManager, sprites, player} = game();
+    const {media, document, audio, WebAudio, Graphics, SceneManager, player} = game();
     Graphics._onVideoLoad();
     Graphics._video.currentTime = 7;
-    const inScene = movie();
-    sprites[1] = {texture: {baseTexture: {source: inScene}}};
+    const inScene = player.newVideo('in-scene.webm', 1).texture.baseTexture.source;
     player.playVideoById(1);
     inScene.currentTime = 4;
     inScene.pause(); // A WebView can pause its own media before reporting the window change.
@@ -127,10 +149,9 @@ test('opening the layout editor keeps audio and both movie clocks paused across 
 });
 
 test('movies loaded while inactive wait for the game, and stopped or merely prepared videos stay paused', () => {
-    const {media, Graphics, sprites, player} = game();
-    const prepared = movie(), stopped = movie();
-    sprites[1] = {texture: {baseTexture: {source: prepared}}};
-    sprites[2] = {texture: {baseTexture: {source: stopped}}};
+    const {media, Graphics, player} = game();
+    const prepared = player.newVideo('prepared.webm', 1).texture.baseTexture.source;
+    const stopped = player.newVideo('stopped.webm', 2).texture.baseTexture.source;
     media.setWindowActive(false);
     Graphics._onVideoLoad();
     player.playVideoById(2);
@@ -186,16 +207,116 @@ test('persistent movie failures show MV Retry and a successful reload clears the
 });
 
 test('releasing a failed movie cancels its pending retry', () => {
-    const {player, scheduled, ResourceHandler} = game();
+    const {player, scheduled, SceneManager, ResourceHandler} = game();
     const source = player.loadVideo('preloaded.webm').baseTexture.source;
     source.emit('error');
     player.releaseVideo('preloaded.webm');
+    const retiredLoads = source.loads;
     scheduled.shift()();
     source.emit('error');
-    assert.equal(source.loads, 0);
+    assert.equal(source.loads, retiredLoads);
     assert.equal(ResourceHandler.exists(), false);
     assert.equal(scheduled.length, 0);
     assert.equal(player.isReady(), true);
+
+    const exhausted = player.loadVideo('abandoned.webm').baseTexture.source;
+    exhausted.emit('error');
+    for (let attempt = 0; attempt < 3; attempt++) {
+        scheduled.shift()();
+        exhausted.emit('error');
+    }
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(SceneManager.stopped, true);
+    player.releaseVideo('abandoned.webm');
+    assert.equal(ResourceHandler.exists(), false);
+    assert.equal(SceneManager.stopped, false);
+});
+
+test('fullscreen loading failures keep the event waiting until Retry really plays the requested movie', () => {
+    const {media, Graphics, SceneManager, scheduled, ResourceHandler} = game();
+    const source = Graphics._video;
+    const url = 'movies/final_duet.webm';
+    Graphics.playVideo(url);
+    source.emit('error');
+    source.emit('error');
+    for (let attempt = 0; attempt < 3; attempt++) {
+        scheduled.shift()();
+        source.emit('error');
+    }
+    source.emit('ended'); // A late callback from a failed attempt cannot end the wait.
+    assert.equal(ResourceHandler.exists(), true);
+    assert.equal(Graphics.loadingError, url);
+    assert.equal(Graphics.isVideoPlaying(), true);
+    assert.equal(SceneManager.stopped, true);
+    media.setWindowActive(false);
+    ResourceHandler.retry();
+    source.emit('loadeddata');
+    assert.equal(source.plays, 0);
+    assert.equal(Graphics.isVideoPlaying(), true);
+    assert.equal(SceneManager.stopped, false);
+    assert.deepEqual(source.urls, Array(5).fill(url));
+    media.setWindowActive(true);
+    assert.equal(source.plays, 1);
+    source.emit('ended');
+    assert.equal(Graphics.isVideoPlaying(), false);
+    assert.equal(source.src, undefined);
+});
+
+test('fullscreen retry near the last frame resumes near the end without advancing the event early', () => {
+    const {Graphics, scheduled} = game();
+    const source = Graphics._video;
+    Graphics.playVideo('movies/final_duet.webm');
+    source.emit('loadeddata');
+    source.currentTime = source.duration;
+    source.emit('error');
+    assert.equal(source.paused, true);
+    assert.equal(Graphics.isVideoPlaying(), true);
+    scheduled.shift()();
+    source.emit('loadeddata');
+    assert.ok(source.currentTime > source.duration - 0.1 && source.currentTime < source.duration);
+    assert.equal(source.plays, 2);
+    source.emit('ended');
+    assert.equal(Graphics.isVideoPlaying(), false);
+});
+
+test('stopping one video keeps a shared active texture alive and releases it after the last stop', () => {
+    const {player, cache} = game();
+    const name = 'bookcase_animation_final.webm';
+    const texture = player.loadVideo(name);
+    const base = texture.baseTexture;
+    const source = base.source;
+    player.newVideo(name, 1);
+    player.newVideo(name, 2);
+    player.playVideoById(1);
+    player.playVideoById(2);
+    player.releaseVideo(name); // Explicit release is deferred while either sprite is live.
+    player.stopVideoById(1);
+    assert.equal(source.paused, false);
+    assert.equal(player.getVideoById(2).texture, texture);
+    assert.equal(cache.has(base), true);
+    player.stopVideoById(2);
+    assert.equal(source.paused, true);
+    assert.equal(cache.has(base), false);
+    assert.equal(texture.baseTexture, null);
+    assert.notEqual(player.loadVideo(name), texture);
+});
+
+test('replacing a sprite ID and changing scenes unload old movies while keeping pure preloads', () => {
+    const {player, cache, SceneManager} = game();
+    const preload = player.loadVideo('next-battle.webm');
+    const old = player.newVideo('outgoing.webm', 1);
+    const oldBase = old.texture.baseTexture;
+    player.playVideoById(1);
+    const replacement = player.newVideo('replacement.webm', 1);
+    const replacementBase = replacement.texture.baseTexture;
+    assert.equal(old._destroyed, true);
+    assert.equal(cache.has(oldBase), false);
+    player.playVideoById(1);
+    SceneManager.changeScene();
+    assert.equal(player.getVideoById(1), undefined);
+    assert.equal(replacement._destroyed, true);
+    assert.equal(cache.has(replacementBase), false);
+    assert.equal(player.loadVideo('next-battle.webm'), preload);
 });
 
 test('MV Web Audio retries HTTP and decoder failures and can still play the same buffer', async () => {

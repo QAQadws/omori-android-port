@@ -11,6 +11,7 @@
     const requestedVideos = new WeakSet();
     const loadsByName = new Map();
     const loadsBySource = new WeakMap();
+    let fullscreen;
 
     function isWindowActive() { return windowActive && !document.hidden; }
     function isPaused() { return !isWindowActive() || editing; }
@@ -82,62 +83,220 @@
         sync();
     }
 
-    function watchMovie(name, texture) {
-        const base = texture.baseTexture;
-        const source = base.source;
-        if (loadsBySource.has(source)) return;
-        const url = 'movies/' + name;
+    function watchLoad(source, url, loadSource, onError) {
         let listening = true;
         let failedAttempt = false;
         let resumeAt = 0;
-        const load = {blocked: false, fail, dispose};
+        let queuedRetry;
+        let retry = ResourceHandler.createLoader(url, reload);
+        const load = {blocked: false, fail, ready, dispose};
+        loadsBySource.set(source, load);
 
         function reload() {
             if (!listening || !load.blocked) return;
             failedAttempt = false;
-            // Reuse the element and texture because a scene sprite may already reference them.
-            source.load();
+            loadSource();
         }
-
-        let retry = ResourceHandler.createLoader(url, reload);
 
         function fail() {
             if (!listening || failedAttempt) return;
             failedAttempt = true;
             if (!load.blocked) resumeAt = source.currentTime;
             load.blocked = true;
-            base.hasLoaded = false;
+            if (!source.paused) source.pause();
+            onError();
+            const pending = ResourceHandler._reloaders.length;
             retry();
+            queuedRetry = ResourceHandler._reloaders[pending];
         }
 
         function ready() {
-            if (!load.blocked) return;
+            if (!load.blocked) return false;
             load.blocked = false;
             failedAttempt = false;
             retry = ResourceHandler.createLoader(url, reload);
-            if (!base.hasLoaded) base._onCanPlay();
-            if (requestedVideos.has(source)) {
-                if (resumeAt > 0 && resumeAt < source.duration) source.currentTime = resumeAt;
-                if (!isPaused()) play(source);
+            if (resumeAt > 0 && Number.isFinite(source.duration)) {
+                source.currentTime = Math.min(resumeAt, Math.max(0, source.duration - 0.05));
+            }
+            cancelQueuedRetry();
+            return true;
+        }
+
+        function cancelQueuedRetry() {
+            const pending = ResourceHandler._reloaders;
+            const index = pending.indexOf(queuedRetry);
+            if (index < 0) return;
+            pending.splice(index, 1);
+            if (pending.length === 0) {
+                Graphics.eraseLoadingError();
+                SceneManager.resume();
             }
         }
 
         function dispose() {
             listening = false;
-            source.removeEventListener('error', fail, true);
+            loadsBySource.delete(source);
+            cancelQueuedRetry();
+        }
+        return load;
+    }
+
+    function watchMovie(name, texture) {
+        if (loadsByName.has(name)) return;
+        const base = texture.baseTexture;
+        const source = base.source;
+        // Reuse the source and texture while a sprite may still be referencing them.
+        const load = watchLoad(source, 'movies/' + name, () => source.load(), () => { base.hasLoaded = false; });
+        const clip = {name, texture, source, users: new Set(), dispose};
+        loadsByName.set(name, clip);
+
+        function ready() {
+            if (!load.ready()) return;
+            if (!base.hasLoaded) base._onCanPlay();
+            if (requestedVideos.has(source) && !isPaused()) play(source);
+        }
+
+        function dispose() {
+            load.dispose();
+            source.removeEventListener('error', load.fail, true);
             source.removeEventListener('canplay', ready);
             source.removeEventListener('canplaythrough', ready);
-            loadsBySource.delete(source);
             loadsByName.delete(name);
         }
 
-        loadsByName.set(name, load);
-        loadsBySource.set(source, load);
         // Chromium can dispatch the error on the <source> child or on the video itself.
-        source.addEventListener('error', fail, true);
+        source.addEventListener('error', load.fail, true);
         source.addEventListener('canplay', ready);
         source.addEventListener('canplaythrough', ready);
-        if (source.error || source.networkState === source.NETWORK_NO_SOURCE) fail();
+        if (source.error || source.networkState === source.NETWORK_NO_SOURCE) load.fail();
+    }
+
+    function installSpriteMovies() {
+        const player = ysp.VideoPlayer;
+        const loadVideo = player.loadVideo;
+        const newVideo = player.newVideo;
+        const releaseVideo = player.releaseVideo;
+        const clipsBySprite = new WeakMap();
+        const playingSprites = new WeakSet();
+        const spriteScenes = new WeakMap();
+
+        function removeSprite(video) {
+            const clip = clipsBySprite.get(video);
+            const texture = video.texture;
+            const source = clip ? clip.source : texture && texture.baseTexture && texture.baseTexture.source;
+            playingSprites.delete(video);
+            spriteScenes.delete(video);
+            if (video.parent) video.parent.removeChild(video);
+            if (!video._destroyed) video.destroy();
+            if (clip) clip.users.delete(video);
+            if (clip && Array.from(clip.users).some(sprite => playingSprites.has(sprite))) return;
+            if (source) {
+                requestedVideos.delete(source);
+                source.pause();
+            }
+            if (clip && clip.users.size === 0) player.releaseVideo(clip.name);
+        }
+
+        player.loadVideo = function (name) {
+            const texture = loadVideo.call(this, name);
+            watchMovie(name, texture);
+            return texture;
+        };
+        player.newVideo = function (name, id = 'video') {
+            const replaced = this.getVideoById(id);
+            this.loadVideo(name);
+            const video = newVideo.call(this, name, id);
+            const clip = loadsByName.get(name);
+            clip.users.add(video);
+            clipsBySprite.set(video, clip);
+            spriteScenes.set(video, SceneManager._scene);
+            if (replaced) removeSprite(replaced);
+            return video;
+        };
+        player.releaseVideo = function (name) {
+            const clip = loadsByName.get(name);
+            if (clip && clip.users.size > 0) return;
+            releaseVideo.call(this, name);
+            if (!clip) return;
+            clip.dispose();
+            const {source, texture} = clip;
+            // Pixi's destroy clears src; remove <source> children as well to free the decoder.
+            while (source.firstChild) source.removeChild(source.firstChild);
+            if (texture.baseTexture) texture.destroy(true);
+        };
+        player.playVideo = function (video) {
+            if (!video) return;
+            const scene = SceneManager._scene;
+            scene._spriteset.addVideo(video);
+            spriteScenes.set(video, scene);
+            playingSprites.add(video);
+            const source = video.texture.baseTexture.source;
+            if (source.ended) source.currentTime = 0;
+            start(source);
+        };
+        player.playVideoById = function (id) { this.playVideo(this.getVideoById(id)); };
+        player.stopVideoById = function (id) {
+            const video = this.getVideoById(id);
+            if (!video) return;
+            delete this.getVideoMap()[id];
+            removeSprite(video);
+        };
+
+        const changeScene = SceneManager.changeScene;
+        SceneManager.changeScene = function () {
+            const previous = this._scene;
+            try {
+                return changeScene.call(this);
+            } finally {
+                if (previous && previous !== this._scene) {
+                    // Preloads may span map/battle transitions. Retire sprites owned by the old scene.
+                    for (const [id, video] of Object.entries(player.getVideoMap())) {
+                        if (spriteScenes.get(video) === previous) player.stopVideoById(id);
+                    }
+                    if (fullscreen && fullscreen.scene === previous) endFullscreen(Graphics);
+                }
+            }
+        };
+    }
+
+    function endFullscreen(graphics) {
+        if (!fullscreen) return;
+        const {src, load} = fullscreen;
+        fullscreen = null;
+        load.dispose();
+        const source = graphics._video;
+        requestedVideos.delete(source);
+        source.pause();
+        source.onloadeddata = source.onerror = source.onended = null;
+        source.removeAttribute('src');
+        source.load();
+        graphics._videoLoading = false;
+        graphics._updateVisibility(false);
+        // The final battle can preload the fullscreen movie through YSP as well.
+        if (src.startsWith('movies/')) ysp.VideoPlayer.releaseVideo(src.slice('movies/'.length));
+    }
+
+    function installFullscreenMovies() {
+        Graphics.playVideo = function (src) {
+            endFullscreen(this);
+            const loadSource = () => this._playVideo(src);
+            const load = watchLoad(this._video, src, loadSource, () => { this._videoLoading = true; });
+            fullscreen = {scene: SceneManager._scene, src, load};
+            this._videoLoader = load.fail;
+            loadSource();
+        };
+        Graphics._onVideoLoad = function () {
+            if (fullscreen) fullscreen.load.ready();
+            this._updateVisibility(true);
+            this._videoLoading = false;
+            start(this._video);
+        };
+        Graphics._onVideoEnd = function () {
+            // An event queued by the outgoing decoder must not advance a failed playback.
+            if (this._videoLoading) return;
+            if (fullscreen) endFullscreen(this);
+            else this._updateVisibility(false);
+        };
     }
 
     function install() {
@@ -147,11 +306,6 @@
         SceneManager.isFocus = isWindowActive;
         document.addEventListener('visibilitychange', sync);
 
-        Graphics._onVideoLoad = function () {
-            this._updateVisibility(true);
-            this._videoLoading = false;
-            start(this._video);
-        };
         Graphics._onTouchEnd = function () {
             const source = this._video;
             // The desktop handler unconditionally wakes a paused movie on input.
@@ -179,37 +333,8 @@
             }
         };
 
-        const player = ysp.VideoPlayer;
-        const loadVideo = player.loadVideo;
-        player.loadVideo = function (name) {
-            const texture = loadVideo.call(this, name);
-            watchMovie(name, texture);
-            return texture;
-        };
-        const newVideo = player.newVideo;
-        player.newVideo = function (name, id) {
-            this.loadVideo(name);
-            return newVideo.call(this, name, id);
-        };
-        const releaseVideo = player.releaseVideo;
-        player.releaseVideo = function (name) {
-            const load = loadsByName.get(name);
-            if (load) load.dispose();
-            return releaseVideo.call(this, name);
-        };
-        player.playVideo = function (video) {
-            SceneManager._scene._spriteset.addVideo(video);
-            const source = video.texture.baseTexture.source;
-            if (source.ended) source.currentTime = 0;
-            start(source);
-        };
-        player.playVideoById = function (id) { this.playVideo(this.getVideoById(id)); };
-        const stop = player.stopVideoById;
-        player.stopVideoById = function (id) {
-            const video = this.getVideoById(id);
-            if (video) requestedVideos.delete(video.texture.baseTexture.source);
-            return stop.call(this, id);
-        };
+        installSpriteMovies();
+        installFullscreenMovies();
         installed = true;
         sync();
     }

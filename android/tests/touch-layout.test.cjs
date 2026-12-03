@@ -134,6 +134,41 @@ function near(actual, expected, label) {
     assert.ok(Math.abs(actual - expected) < 1.1, label + ': expected ' + expected + ', got ' + actual);
 }
 
+test('short landscape viewports keep both pads, the header and layout actions reachable', browserTestOptions, async t => {
+    const {evaluate, point, resize, sliderEnd, tap} = await openFixture(t);
+    await resize(800, 400);
+    await tap('.layout-toggle');
+    await sliderEnd(faceSize, 1);
+    await sliderEnd(dpadSize, 1);
+    await tap('.layout-done');
+    const layout = await evaluate(readStorage);
+    const original = await Promise.all([point(face), point(dpad)]);
+    assert.deepEqual(layout.sizes, {dpad: 150, facepad: 150});
+    assert.deepEqual(layout.positions, {});
+
+    for (const [width, height] of [[640, 240], [640, 210], [510, 160]]) {
+        await resize(width, height);
+        await evaluate('presses.length = 0');
+        const gameplay = [0, 1, 2, 3, 4, 5, 8, 12, 13, 14, 15];
+        for (const i of gameplay) {
+            await tap(faceButton(i));
+            assert.equal(await evaluate('OmoriControls.isEditing()'), false, `${width}x${height} button ${i}`);
+        }
+        assert.deepEqual(await evaluate('presses'), gameplay);
+        await tap('.layout-toggle');
+        const done = await point('.layout-done');
+        assert.ok(done.y + done.height / 2 <= height, 'Done is fully visible');
+        await tap('.layout-done');
+        await tap('.visibility-toggle');
+        assert.equal((await point(face)).width, 0);
+        await tap('.visibility-toggle');
+        assert.deepEqual(await evaluate(readStorage), layout);
+    }
+
+    await resize(800, 400);
+    assert.deepEqual(await Promise.all([point(face), point(dpad)]), original);
+});
+
 test('only fingers that started inside the game canvas count toward its two-finger cancel', browserTestOptions, async t => {
     const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
     const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));

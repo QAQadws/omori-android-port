@@ -71,6 +71,24 @@ exports.transform = function transform(relativePath, source) {
         if (start < 0 || end < 0) throw new Error('Android port could not locate the event template loader in ' + relativePath);
         return source.slice(0, start) + 'Yanfly.loadMapData = OmoriAndroid.loadEventTemplate;' + source.slice(end + 3);
     }
+    if (relativePath === 'js/plugins/YEP_CallEvent.js') {
+        // Re-run the stock argument parser while waiting, including for saves
+        // written while an older version had this command in flight.
+        source = replaceRequired(source,
+            '  if (this._callEvent_Running) return this.processCallEvent();', '');
+        const start = source.indexOf('  $callEventMap = undefined;', source.indexOf('prototype.callEvent ='));
+        const end = source.indexOf('\n};', source.indexOf('prototype.insertCallEventData =', start));
+        if (start < 0 || end < 0) throw new Error('Android port could not locate the CallEvent wait and dispatch');
+        return source.slice(0, start) + `  const map = OmoriAndroid.callEventMap(mapId);
+  if (!map) {
+    this.wait(1);
+    this._index--;
+    return;
+  }
+  const event = map.events[eventId];
+  const page = event && event.pages[pageId - 1];
+  if (page) this.setupChild(page.list, this.eventId());` + source.slice(end);
+    }
     if (relativePath === 'js/libs/pixi-picture.js') {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');
@@ -101,8 +119,11 @@ exports.transform = function transform(relativePath, source) {
             '___for_${$gameActors.actor(8).name().replace(/[\\\\/\\x00-\\x1f]/g, "_")}___.txt');
     }
     if (relativePath === 'js/plugins/YIN_OmoriFixes.js') {
-        // A slow or interrupted map load must not consume the one-shot resume slot.
-        source = replaceRequired(source, 'StorageManager.remove(44);', '$gameTemp._consumeHangmanSave = true;');
+        const boot = '    yin_titlecrashload_initialize.call(this);';
+        const begin = source.indexOf(boot);
+        const end = source.indexOf('\n}', begin);
+        if (begin < 0 || end < 0) throw new Error('Android port could not locate the Hangman checkpoint resume');
+        source = source.slice(0, begin) + boot + '\n    OmoriPersistence.resumeHangmanCheckpoint(this);' + source.slice(end);
         const save = source.indexOf('Scene_OmoriFile.prototype.saveGame = function() {');
         if (save < 0) throw new Error('Android port could not locate the save scene');
         return source.slice(0, save) + replaceRequired(source.slice(save), 'SoundManager.playBuzzer();',
