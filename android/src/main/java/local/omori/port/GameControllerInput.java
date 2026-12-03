@@ -11,16 +11,15 @@ import android.webkit.WebView;
 
 import org.json.JSONObject;
 
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
+import java.util.Objects;
 
 /** Translates Android game controller events before WebView's keyboard fallback. */
 final class GameControllerInput implements InputManager.InputDeviceListener {
     private final WebView game;
     private final InputManager manager;
     private final SparseArray<Pad> pads = new SparseArray<>();
-    private final Map<String, Pad> suspendedPads = new HashMap<>();
+    private final SparseArray<Pad> suspendedPads = new SparseArray<>();
     private boolean windowActive;
 
     private static final class Pad {
@@ -64,7 +63,7 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         Pad current = pads.get(event.getDeviceId());
         if (current == null) {
             current = new Pad(event);
-            Pad suspended = suspendedPads.remove(current.descriptor);
+            Pad suspended = takeSuspendedPad(current);
             if (suspended != null) {
                 current.suppressedMotion = suspended.suppressedMotion;
                 current.suppressedX = suspended.suppressedX;
@@ -73,6 +72,27 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             pads.put(current.id, current);
         }
         return current;
+    }
+
+    private Pad takeSuspendedPad(Pad current) {
+        Pad previous = suspendedPads.get(current.id);
+        if (previous != null) {
+            suspendedPads.remove(current.id);
+            if (Objects.equals(previous.descriptor, current.descriptor)) return previous;
+        }
+        if (current.descriptor == null) return null;
+
+        // Identical controllers can share a descriptor. Only recover a pad that
+        // lost its Android ID when there is one unambiguous match.
+        Pad match = null;
+        for (int i = 0; i < suspendedPads.size(); i++) {
+            Pad candidate = suspendedPads.valueAt(i);
+            if (!current.descriptor.equals(candidate.descriptor) || manager.getInputDevice(candidate.id) != null) continue;
+            if (match != null) return null;
+            match = candidate;
+        }
+        if (match != null) suspendedPads.remove(match.id);
+        return match;
     }
 
     private void send(Pad pad) {
@@ -205,14 +225,13 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         if (windowActive == active) return;
         windowActive = active;
         if (active) return;
-        // Android may remove and re-add a controller while moving input focus.
-        // A stable descriptor lets the next registration inherit the held motion.
-        suspendedPads.clear();
+        // Another focus loss can occur before a suspended controller reports back.
+        // Keep each pad's held motion until that controller is read again.
         for (int i = 0; i < pads.size(); i++) {
             Pad pad = pads.valueAt(i);
             pad.suspendMotion();
-            if (pad.descriptor != null && (pad.suppressedMotion != 0 || pad.suppressedX != 0 || pad.suppressedY != 0)) {
-                suspendedPads.put(pad.descriptor, pad);
+            if (pad.suppressedMotion != 0 || pad.suppressedX != 0 || pad.suppressedY != 0) {
+                suspendedPads.put(pad.id, pad);
             }
         }
         pads.clear();

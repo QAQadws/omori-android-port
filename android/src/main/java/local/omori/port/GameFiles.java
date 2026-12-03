@@ -19,6 +19,9 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
@@ -43,6 +46,23 @@ public final class GameFiles {
     private final Set<String> files = new HashSet<>();
     private final Map<String, String> foldedFiles = new HashMap<>();
     private final Map<String, Set<String>> children = new HashMap<>();
+    private final Map<File, SaveFingerprint> saveFingerprints = new HashMap<>();
+
+    private static final class SaveFingerprint {
+        private final BasicFileAttributes attributes;
+        private final String digest;
+
+        SaveFingerprint(BasicFileAttributes attributes, String digest) {
+            this.attributes = attributes;
+            this.digest = digest;
+        }
+
+        boolean matches(BasicFileAttributes other) {
+            Object fileKey = attributes.fileKey();
+            return fileKey != null && fileKey.equals(other.fileKey()) && attributes.size() == other.size()
+                    && attributes.lastModifiedTime().equals(other.lastModifiedTime());
+        }
+    }
 
     GameFiles(Context context, Runnable finish, Consumer<String> exportLetter,
             Consumer<Boolean> recoverGame) throws IOException, JSONException {
@@ -250,14 +270,23 @@ public final class GameFiles {
     public synchronized String saveFingerprint(String path) {
         try {
             File file = saveFile(normalize(path));
-            if (file == null || !file.isFile()) return null;
+            if (file == null) return null;
+            BasicFileAttributes attributes = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
+            if (!attributes.isRegularFile()) return null;
+            SaveFingerprint previous = saveFingerprints.get(file);
+            // Save previews are queried repeatedly while the menu initializes.
+            if (previous != null && previous.matches(attributes)) return previous.digest;
             MessageDigest digest = MessageDigest.getInstance("SHA-256");
             try (InputStream stream = new FileInputStream(file)) {
                 byte[] buffer = new byte[8192];
                 int length;
                 while ((length = stream.read(buffer)) != -1) digest.update(buffer, 0, length);
             }
-            return Base64.encodeToString(digest.digest(), Base64.NO_WRAP);
+            String fingerprint = Base64.encodeToString(digest.digest(), Base64.NO_WRAP);
+            saveFingerprints.put(file, new SaveFingerprint(attributes, fingerprint));
+            return fingerprint;
+        } catch (NoSuchFileException missing) {
+            return null;
         } catch (IOException | NoSuchAlgorithmException error) {
             Log.w("OmoriGame", "Could not identify save " + path, error);
             return null;
@@ -276,21 +305,48 @@ public final class GameFiles {
 
     @JavascriptInterface
     public synchronized boolean writeSave(String path, String text) {
-        File temp = null;
         try {
             File file = saveFile(normalize(path));
             if (file == null || file.equals(saveDir) || text == null) return false;
-            temp = File.createTempFile("omori-", ".tmp", file.getParentFile());
-            try (FileOutputStream stream = new FileOutputStream(temp)) {
-                stream.write(text.getBytes(StandardCharsets.UTF_8));
-                stream.getFD().sync();
-            }
-            Os.rename(temp.getPath(), file.getPath());
-            temp = null;
+            writeSaveAtomically(file, text.getBytes(StandardCharsets.UTF_8), -1);
             return true;
         } catch (IOException | ErrnoException error) {
             Log.e("OmoriGame", "Could not save " + path, error);
             return false;
+        }
+    }
+
+    @JavascriptInterface
+    public synchronized boolean backupSave(String path) {
+        try {
+            String normalized = normalize(path);
+            File file = saveFile(normalized);
+            if (file == null || !file.isFile()) return false;
+            File backup = saveFile(normalized + ".bak");
+            if (backup == null) return false;
+            // Continue uses the modification time to repair legacy save previews after a restart.
+            writeSaveAtomically(backup, Files.readAllBytes(file.toPath()), file.lastModified());
+            return true;
+        } catch (IOException | ErrnoException error) {
+            Log.e("OmoriGame", "Could not back up " + path, error);
+            return false;
+        }
+    }
+
+    private void writeSaveAtomically(File file, byte[] data, long modified) throws IOException, ErrnoException {
+        File temp = null;
+        try {
+            temp = File.createTempFile("omori-", ".tmp", file.getParentFile());
+            try (FileOutputStream stream = new FileOutputStream(temp)) {
+                stream.write(data);
+                if (modified >= 0 && !temp.setLastModified(modified)) {
+                    throw new IOException("Cannot preserve modification time for " + file);
+                }
+                stream.getFD().sync();
+            }
+            Os.rename(temp.getPath(), file.getPath());
+            saveFingerprints.remove(file);
+            temp = null;
         } finally {
             if (temp != null) temp.delete();
         }
@@ -300,7 +356,9 @@ public final class GameFiles {
     public synchronized boolean removeSave(String path) {
         try {
             File file = saveFile(normalize(path));
-            return file != null && file.isFile() && file.delete();
+            if (file == null || !file.isFile() || !file.delete()) return false;
+            saveFingerprints.remove(file);
+            return true;
         } catch (IOException error) {
             return false;
         }
@@ -313,6 +371,8 @@ public final class GameFiles {
             File target = saveFile(normalize(to));
             if (source == null || target == null || !source.isFile() || target.isDirectory()) return false;
             Os.rename(source.getPath(), target.getPath());
+            saveFingerprints.remove(source);
+            saveFingerprints.remove(target);
             return true;
         } catch (IOException | ErrnoException error) {
             return false;

@@ -240,6 +240,14 @@ exports.transform = function transform(relativePath, source) {
   const page = event && event.pages[pageId - 1];
   if (page) this.setupChild(page.list, this.eventId());` + source.slice(end);
     }
+    if (relativePath === 'js/plugins/GALV_CamControl.js') {
+        // Some map events and old saves refer to a camera target absent on the active map.
+        source = replaceRequired(source, 'var target = $gameMap.event(eId);',
+            `var target = $gameMap.event(eId);
+			if (!target) return Galv.CC.camControl(['PLAYER'].concat(args.slice(2, 3)));`);
+        // Event scripts can also call the setter without going through CAM.
+        return replaceRequired(source, 'this.camTarget = target;', 'this.camTarget = target || $gamePlayer;');
+    }
     if (relativePath === 'js/plugins/YEP_CoreEngine.js') {
         // The desktop fatal error view depends on Steam or the F5 restart shortcut.
         return useNativeErrorRecovery(source, 'Graphics.printFullError = function(name, message, stack) {',
@@ -255,16 +263,34 @@ exports.transform = function transform(relativePath, source) {
             'const key = this._generateCacheKey(path);\n        const buffer = this._cache.get(key) || new WebAudio(path);');
         source = replaceRequired(source, 'this._cache.reserve(this._generateCacheKey(path), buffer,',
             'this._cache.reserve(key, buffer,');
+        // Adjacent maps in Basil's Memories reserve the same photo atlases.
+        // Preserve shared entries until a transfer leaves their last owner.
         source = replaceRequired(source, 'Scene_Map.prototype.releaseAssets = function() {',
-            'Scene_Map.prototype.releaseAssets = function(mapId) {');
+            `Scene_Map.prototype.releaseAssets = function(mapId, nextMapId) {
+    const next = Aetherflow.Preload.MapContainers.find(map => map.MapId === nextMapId);
+    const retainedImages = (next && next.Images) || [];
+    const retainedAudio = (next && next.Audio) || [];`);
+        source = replaceRequired(source, 'return element.MapId === $gameMap.mapId();', 'return element.MapId === mapId;');
+        source = replaceRequired(source, 'ImageManager.releaseItem(path, 0);',
+            'if (!retainedImages.includes(image)) ImageManager.releaseItem(path, 0);');
+        source = replaceRequired(source, 'AudioManager.releaseItem("audio/" + folder',
+            'if (!retainedAudio.includes(sound)) AudioManager.releaseItem("audio/" + folder');
+        source = replaceRequired(source, 'Scene_Map.prototype.preloadAssets = function() {',
+            'Scene_Map.prototype.preloadAssets = function(mapId = $gameMap.mapId()) {');
         source = replaceRequired(source, 'return element.MapId === $gameMap.mapId();', 'return element.MapId === mapId;');
         // Returning from a menu creates another Scene_Map. Loading a save can replace
         // $gameMap before the next scene, so use the last scene's preload owner.
         source = replaceRequired(source, '    this.releaseAssets();', `    const nextMapId = this._transfer ? $gamePlayer.newMapId() : $gameMap.mapId();
     const previousMapId = Aetherflow.Preload.preloadedMapId;
-    if (previousMapId !== undefined && previousMapId !== nextMapId) this.releaseAssets(previousMapId);`);
-        source = replaceRequired(source, '    this.preloadAssets();',
-            '    Aetherflow.Preload.preloadedMapId = $gameMap.mapId();\n    this.preloadAssets();');
+    if (previousMapId !== undefined && previousMapId !== nextMapId) this.releaseAssets(previousMapId, nextMapId);`);
+        const newline = source.includes('\r\n') ? '\r\n' : '\n';
+        source = replaceRequired(source, [
+            '    Aetherflow.Preload.Scene_Map_onMapLoaded.call(this);',
+            '    this.preloadAssets();'
+        ].join(newline), `    Aetherflow.Preload.preloadedMapId = nextMapId;
+    // Reserve before the destination spriteset can evict its now-unreserved images.
+    this.preloadAssets(nextMapId);
+    Aetherflow.Preload.Scene_Map_onMapLoaded.call(this);`);
         // A queued effect still belongs to Stop SE, even before it has a source node.
         source = replaceRequired(source, 'return audio.isPlaying();',
             'return audio.isPlaying() || (!audio.isReady() && audio._autoPlay);');
@@ -277,13 +303,16 @@ exports.transform = function transform(relativePath, source) {
     if (relativePath === 'js/rpg_managers.js') {
         // Keep the checkpoint reference in the same atomic write as the save payload.
         source = replaceRequired(source, 'var json = JsonEx.stringify(this.makeSaveContents());',
-            'var json = JsonEx.stringify(OmoriPersistence.tagSaveContents(savefileId, this.makeSaveContents()));');
+            'var contents = OmoriPersistence.tagSaveContents(savefileId, this.makeSaveContents());\n' +
+            '    var json = JsonEx.stringify(contents);');
         // The single-use checkpoint is loaded directly, without menu metadata.
         source = replaceRequired(source, '    StorageManager.save(savefileId, json);',
             '    StorageManager.save(savefileId, json);\n    if (savefileId === 44) return true;');
         // saveGameWithoutRescue replaces this slot's preview on its next line.
         source = replaceRequired(source, 'var globalInfo = this.loadGlobalInfo() || [];',
             'var globalInfo = this.loadGlobalInfo(savefileId) || [];');
+        source = replaceRequired(source, 'globalInfo[savefileId] = this.makeSavefileInfo();',
+            'globalInfo[savefileId] = OmoriPersistence.savePreview(savefileId, this.makeSavefileInfo(), contents);');
         // A literal '%' in names such as $DW_OMORI_RUN%(8) must remain URL-encoded.
         return replaceRequired(source, 'Bitmap.load(decodeURIComponent(path))',
             "Bitmap.load(path.replace(/%2F/gi, '/'))");

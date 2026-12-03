@@ -225,8 +225,7 @@
             const previousId = this._lastAccessedId;
             if (existing) {
                 try {
-                    // Keep the exact previous bytes, including saves from older versions.
-                    fs.writeFileSync(backup, fs.readFileSync(file));
+                    if (!host.backupSave(file)) throw new Error('Cannot back up save file: ' + file);
                 } catch (error) {
                     console.error(error);
                     return false;

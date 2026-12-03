@@ -108,8 +108,8 @@
         return Number.isInteger(index) && index >= 0 && index < 8;
     }
 
-    function validPreview(preview, modified) {
-        if (!record(preview) || !Number.isFinite(preview.timestamp) || preview.timestamp < modified) return false;
+    function validPreview(preview) {
+        if (!record(preview) || !Number.isFinite(preview.timestamp)) return false;
         const actor = preview.actorData;
         const label = value => typeof value === 'string' || Number.isFinite(value);
         return record(actor) && typeof actor.name === 'string' && label(actor.level) &&
@@ -151,9 +151,7 @@
             ? Math.floor(system._framesOnSave * 1000 / 60) : 0;
     }
 
-    function recoverPreview(id, modified) {
-        // Deserialize a separate copy. A load-menu refresh must not replace the playing party or map.
-        const save = JsonEx.parse(StorageManager.load(id));
+    function recoverPreview(save, timestamp, fingerprint) {
         const members = save.party._actors.map(actorId => save.actors._data[actorId]).filter(Boolean);
         const actor = members[0];
         const map = save.map;
@@ -170,7 +168,8 @@
         const playtime = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
             .map(value => String(value).padStart(2, '0')).join(':');
         return availablePreviewImages({
-            globalId: DataManager._globalId, title: $dataSystem.gameTitle, timestamp: modified, playtime,
+            globalId: DataManager._globalId, title: $dataSystem.gameTitle, timestamp, playtime,
+            omoriSaveFingerprint: fingerprint || undefined,
             characters: members.map(member => [member.characterName(), member.characterIndex()]),
             faces: members.map(member => [member.faceName(), member.faceIndex()]),
             worldIndex: save.variables.value(22), chapter: save.variables.value(23), location,
@@ -401,8 +400,20 @@
         } else if (id > 0 && id <= DataManager.maxSavefiles()) {
             const fingerprint = checkpointFingerprint();
             if (fingerprint) contents.omoriSupersedesCheckpoint = fingerprint;
+            // Use the current save order even if Android just corrected the wall clock.
+            const latest = DataManager.loadGlobalInfo().reduce((timestamp, preview) =>
+                preview ? Math.max(timestamp, preview.timestamp) : timestamp, 0);
+            contents.omoriSaveTimestamp = Math.max(Date.now(), latest + 1);
         }
         return contents;
+    }
+
+    function savePreview(id, preview, contents) {
+        if (contents.omoriSaveTimestamp) {
+            preview.timestamp = contents.omoriSaveTimestamp;
+            preview.omoriSaveFingerprint = OmoriHost.saveFingerprint(StorageManager.localFilePath(id)) || undefined;
+        }
+        return preview;
     }
 
     function hasNewerOrdinarySave() {
@@ -598,25 +609,35 @@
                     recovered.delete(id);
                     continue;
                 }
-                const modified = Number(OmoriHost.saveModified(StorageManager.localFilePath(id)));
+                const path = StorageManager.localFilePath(id);
+                const fingerprint = OmoriHost.saveFingerprint(path);
                 const preview = slots[id];
-                // A process can die after the atomic slot replacement but before the index
-                // write. The preview timestamp is generated after the slot was written.
-                if (validPreview(preview, modified)) {
+                const valid = validPreview(preview);
+                if (valid && fingerprint && preview.omoriSaveFingerprint === fingerprint) {
                     availablePreviewImages(preview);
                     continue;
                 }
+                const modified = Number(OmoriHost.saveModified(path));
                 let entry = recovered.get(id);
-                if (!entry || entry.modified !== modified) {
-                    entry = {modified, preview: null};
+                if (!entry || entry.fingerprint !== fingerprint || entry.modified !== modified) {
+                    entry = {fingerprint, modified, timestamp: 0, preview: null};
                     try {
-                        entry.preview = recoverPreview(id, modified);
+                        // Read a separate copy, without replacing the playing party or map.
+                        const save = JsonEx.parse(StorageManager.load(id));
+                        if (save && Number.isFinite(save.omoriSaveTimestamp) && save.omoriSaveTimestamp > 0) {
+                            entry.timestamp = save.omoriSaveTimestamp;
+                        }
+                        entry.preview = recoverPreview(save, entry.timestamp || modified, fingerprint);
                     } catch (error) {
                         console.warn('Could not recover preview for save ' + id, error);
                     }
                     recovered.set(id, entry);
                 }
-                if (entry.preview) slots[id] = entry.preview;
+                // An untagged legacy save can keep its original metadata. A tagged save
+                // with an unmatched index survived an interrupted write and supplies its own order.
+                if (valid && !preview.omoriSaveFingerprint && !entry.timestamp && preview.timestamp >= modified) {
+                    availablePreviewImages(preview);
+                } else if (entry.preview) slots[id] = entry.preview;
                 else delete slots[id];
             }
             // The next successful save writes the repaired index. Merely opening Continue changes no files.
@@ -626,6 +647,6 @@
 
     window.OmoriPersistence = {
         install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, failSaveMapAudio,
-        tagSaveContents
+        tagSaveContents, savePreview
     };
 })();

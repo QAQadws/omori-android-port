@@ -20,6 +20,7 @@ function game(options = {}) {
         exists: file => files.has(file),
         readText: file => files.get(file) ?? null,
         writeSave(file, text) { files.set(file, text); return true; },
+        backupSave(file) { return this.writeSave(file + '.bak', files.get(file)); },
         removeSave: file => files.delete(file),
         renameSave(from, to) {
             if (!files.has(from)) return false;
@@ -632,18 +633,38 @@ test('a full disk during backup preserves the original slot even if a stale back
 });
 
 test('metadata failure rolls back a slot replacement or a new slot without allocating storage', () => {
-    const {ctx, files} = game();
+    const original = 'save/file1.rpgsave';
+    const modified = new Map([[original, 100]]);
+    const {ctx, files} = game({host: {
+        writeSave(file, bytes) {
+            files.set(file, bytes);
+            modified.set(file, 300);
+            return true;
+        },
+        backupSave(file) {
+            files.set(file + '.bak', files.get(file));
+            modified.set(file + '.bak', modified.get(file));
+            return true;
+        },
+        renameSave(from, to) {
+            files.set(to, files.get(from));
+            modified.set(to, modified.get(from));
+            return files.delete(from);
+        }
+    }});
     const data = ctx.DataManager;
     data._lastAccessedId = 3;
-    files.set('save/file1.rpgsave', 'previous bytes');
+    files.set(original, 'previous bytes');
     data.saveGameWithoutRescue = function (id) {
         files.set('save/file' + id + '.rpgsave', 'new game');
+        modified.set('save/file' + id + '.rpgsave', 300);
         this._lastAccessedId = id;
         throw Error('global.rpgsave: out of space');
     };
     assert.equal(data.saveGame(1), false);
     assert.equal(data.saveGame(2), false);
     assert.deepEqual([...files], [['save/file1.rpgsave', 'previous bytes']]);
+    assert.equal(modified.get(original), 100, 'failed save cannot promote older progress in Continue');
     assert.equal(data._lastAccessedId, 3);
     data.saveGameWithoutRescue = id => files.set('save/file' + id + '.rpgsave', 'saved') && true;
     assert.equal(data.saveGame(1), true);
@@ -704,4 +725,43 @@ test('the Mom’s Car event writes one letter for every valid name, including sl
     ctx.$.Print_Something_Txt();
     assert.ok(files.get('save/___for_阳光___.txt').length > 100);
     assert.equal(files.get('save/___for_A_B_C___.txt'), files.get('save/___for_阳光___.txt'));
+});
+
+test('the authored Sprout Mole Dungeon switch keeps scrolling when its camera event is absent', () => {
+    const map = JSON.parse(source('data/Map183.json'));
+    const command = map.events[30].pages[0].list.find(entry =>
+        entry.code === 356 && entry.parameters[0].startsWith('CAM EVENT'));
+    const [name, ...args] = command.parameters[0].split(' ');
+    assert.equal(map.events[Number(args[1])], null);
+
+    const character = {screenX: () => 50, screenY: () => 30};
+    const player = {...character};
+    const ctx = vm.createContext({
+        Game_Map: class {event(id) { return map.events[id] ? character : undefined; }},
+        Game_Player: class {}, Game_Interpreter: class {}, Scene_Map: class {},
+        PluginManager: {parameters: () => ({'Tile Size': '16'})},
+        Graphics: {boxWidth: 100, boxHeight: 60}, $gamePlayer: player
+    });
+    ctx.$gameMap = new ctx.Game_Map();
+    ctx.$gameMap.zoom = {x: 1, y: 1};
+    const plugin = 'js/plugins/GALV_CamControl.js';
+    vm.runInContext(transform(plugin, source(plugin)), ctx);
+
+    const interpreter = new ctx.Game_Interpreter();
+    interpreter.pluginCommand(name, args);
+    assert.doesNotThrow(() => ctx.$gameMap.updateScroll());
+    assert.equal(ctx.$gameMap.camTarget, player);
+    assert.equal(ctx.$gameMap.camSpeed, 1200);
+    assert.equal(ctx.$gameMap.savedCamTarget[0], 'PLAYER');
+
+    interpreter.pluginCommand('CAM', ['EVENT', '54', '900']);
+    assert.equal(ctx.$gameMap.camTarget, character);
+    assert.equal(ctx.$gameMap.camSpeed, 900);
+    assert.equal(ctx.$gameMap.savedCamTarget[0], 'EVENT');
+
+    // Event scripts also call camTargetSet directly, bypassing the CAM command.
+    ctx.$gameMap.camTargetSet(ctx.$gameMap.event(31), 700);
+    assert.doesNotThrow(() => ctx.$gameMap.updateScroll());
+    assert.equal(ctx.$gameMap.camTarget, player);
+    assert.equal(ctx.$gameMap.camSpeed, 700);
 });

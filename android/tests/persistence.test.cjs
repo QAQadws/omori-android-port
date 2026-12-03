@@ -799,6 +799,62 @@ test('Continue rebuilds damaged global metadata from intact compressed MV slots 
     assert.equal(ctx.DataManager.loadGlobalInfo()[1].location, 'A custom room');
 });
 
+test('an interrupted save after a wall-clock rollback recovers its own preview and stays latest', () => {
+    const {ctx, files, times, set, read} = fixture();
+    const core = source('js/rpg_core.js');
+    read(core.slice(core.indexOf('function JsonEx()'), core.indexOf('function Decrypter()')));
+    read(source('js/rpg_objects.js'));
+    const plugin = source('js/plugins/Omori Save & Load.js');
+    read(plugin.slice(plugin.indexOf('Game_Actor.prototype.faceSaveLoad ='), plugin.indexOf('_TDS_.OmoriSaveLoad.DataManager_makeSavefileInfo')));
+    const manager = transform('js/rpg_managers.js', source('js/rpg_managers.js'));
+    for (const method of ['isThisGameFile', 'latestSavefileId', 'saveGameWithoutRescue']) {
+        const start = manager.indexOf('DataManager.' + method + ' = function(');
+        read(manager.slice(start, manager.indexOf('\n};', start) + 3));
+    }
+    ctx.StorageManager.isLocalMode = () => true;
+    const contents = name => read(`(() => {
+        const actor = Object.assign(Object.create(Game_Actor.prototype), {_actorId: 1, _name: '${name}', _level: 3});
+        const map = Object.assign(Object.create(Game_Map.prototype), {_mapId: 96});
+        return {actors: {_data: [null, actor]}, party: {_actors: [1]}, map, system: {_playtime: 70000},
+            variables: new Game_Variables()};
+    })()`);
+    ctx.LanguageManager.getMessageData = () => ({96: 'VAST FOREST'});
+    const legacy = slotPreview('01_OMORI_BATTLE', 5000);
+    legacy.actorData.name = 'SUNNY';
+    set(1, ctx.JsonEx.stringify(contents('SUNNY')));
+    times.set(1, 5000);
+    set(2, ctx.JsonEx.stringify(contents('OMORI')));
+    times.set(2, 6000);
+    set(0, JSON.stringify([null, legacy, slotPreview('01_OMORI_BATTLE', 6000)]));
+    assert.equal(ctx.DataManager.latestSavefileId(), 2);
+    assert.equal(ctx.DataManager.loadGlobalInfo()[1].actorData.name, 'SUNNY');
+
+    ctx.Date = {now: () => 100};
+    ctx.StorageManager.save = (id, json) => {set(id, json); times.set(id, 100);};
+    ctx.DataManager.makeSaveContents = () => contents('OMORI');
+    ctx.DataManager.makeSavefileInfo = () => slotPreview('01_OMORI_BATTLE', 100);
+    ctx.DataManager.saveGlobalInfo = () => {throw Error('process interrupted during index write');};
+    const oldIndex = files.get(0);
+    assert.throws(() => ctx.DataManager.saveGameWithoutRescue(1), /process interrupted/);
+    assert.equal(files.get(0), oldIndex);
+    assert.equal(ctx.DataManager.loadGlobalInfo()[1].actorData.name, 'OMORI');
+    assert.equal(ctx.DataManager.loadGlobalInfo()[1].timestamp, 6001);
+    assert.equal(ctx.DataManager.latestSavefileId(), 1);
+
+    ctx.DataManager.saveGlobalInfo = info => set(0, JSON.stringify(info));
+    assert.equal(ctx.DataManager.saveGameWithoutRescue(2), true);
+    const persisted = JSON.parse(ctx.StorageManager.load(0));
+    assert.equal(persisted[1].timestamp, 6001);
+    assert.equal(persisted[2].timestamp, 6002);
+    assert.equal(persisted[2].omoriSaveFingerprint, ctx.OmoriHost.saveFingerprint('save/2'));
+    const load = ctx.StorageManager.load;
+    ctx.StorageManager.load = id => {
+        assert.equal(id, 0, 'matching previews do not reopen slot payloads');
+        return load(id);
+    };
+    assert.equal(ctx.DataManager.latestSavefileId(), 2);
+});
+
 test('Continue reserves and draws only existing portraits, retaining saves whose portrait cannot be recovered', () => {
     const {ctx, times, set, read} = fixture();
     const core = source('js/rpg_core.js');
@@ -1127,6 +1183,7 @@ test('checkpoint files never select an ordinary slot or publish menu metadata', 
     assert.equal(ctx.DataManager.isAnySavefileExists(), false);
     assert.equal(ctx.DataManager.isThisGameFile(44), true);
     ctx.JsonEx = JSON;
+    ctx.Date = {now: () => 200};
     ctx.StorageManager.save = set;
     ctx.DataManager.makeSaveContents = () => ({newCheckpoint: true});
     ctx.DataManager._lastAccessedId = 3;
@@ -1144,7 +1201,8 @@ test('checkpoint files never select an ordinary slot or publish menu metadata', 
     assert.equal(ctx.DataManager.saveGameWithoutRescue(1), true);
     assert.deepEqual(JSON.parse(ctx.StorageManager.load(1)), {
         ordinarySave: true,
-        omoriSupersedesCheckpoint: identity
+        omoriSupersedesCheckpoint: identity,
+        omoriSaveTimestamp: 200
     });
     ctx.DataManager.makeSaveContents = () => ({newCheckpoint: true});
     assert.equal(ctx.DataManager.saveGameWithoutRescue(44), true);
@@ -1153,5 +1211,5 @@ test('checkpoint files never select an ordinary slot or publish menu metadata', 
     files.delete(44);
     ctx.DataManager.makeSaveContents = () => ({ordinarySave: true});
     assert.equal(ctx.DataManager.saveGameWithoutRescue(1), true);
-    assert.deepEqual(JSON.parse(ctx.StorageManager.load(1)), {ordinarySave: true});
+    assert.deepEqual(JSON.parse(ctx.StorageManager.load(1)), {ordinarySave: true, omoriSaveTimestamp: 201});
 });

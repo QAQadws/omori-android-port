@@ -118,9 +118,18 @@
             const fade = AudioManager[fadeMethod];
             AudioManager[fadeMethod] = function (duration) {
                 const buffer = this[slot];
+                const fadingLoop = channel !== 'Me' && this['_current' + channel] && buffer && buffer._gainNode;
                 fade.call(this, duration);
                 // A pending buffer has no sound to fade. Retire it just like an explicit stop.
                 if (isPending(buffer)) this[stopMethod]();
+                else if (fadingLoop && buffer instanceof WebAudio) {
+                    const source = buffer._sourceNode;
+                    // Use the audio clock so the fade and stop pause together in the background.
+                    source.onended = () => {
+                        if (this[slot] === buffer && buffer._sourceNode === source) this[stopMethod]();
+                    };
+                    source.stop(WebAudio._context.currentTime + duration);
+                }
             };
         }
 

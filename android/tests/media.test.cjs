@@ -955,6 +955,52 @@ test('the Descent event discards a pending track on fade but keeps the audible f
     assert.equal(AudioManager._cache.get(requests[1].url), ready);
 });
 
+test('the neutral ending stops the ambulance loop at the end of its fade', () => {
+    const {AudioManager, AudioCache, Game_Interpreter, audio, requests, decoding, pcm} = audioEngine();
+    const list = mapEventList('Map013.json', 83, 0);
+    const interpreter = new Game_Interpreter();
+    assert.equal(list[56].code, 245);
+    assert.equal(list[66].code, 246);
+    interpreter._params = list[56].parameters;
+    interpreter.command245();
+    const buffer = AudioManager._bgsBuffer;
+    const [request] = requests;
+    assert.equal(request.url, 'audio/bgs/credits_ambulance.ogg');
+    request.respond(200);
+    decoding.shift().done(pcm);
+    const source = buffer._sourceNode;
+    const stopTimes = [], ramp = [];
+    source.stop = time => stopTimes.push(time);
+    const gainNode = {gain: {setValueAtTime() {}, linearRampToValueAtTime: (value, time) => ramp.push([value, time])}};
+    buffer._gainNode = gainNode;
+    audio.currentTime = 10;
+    interpreter._params = list[66].parameters;
+    interpreter.command246();
+    const fadeEnd = 10 + list[66].parameters[0];
+    assert.deepEqual(ramp, [[0, fadeEnd]]);
+    assert.deepEqual(stopTimes, [fadeEnd]);
+    assert.equal(buffer.isPlaying(), true);
+
+    interpreter._params = list[56].parameters;
+    interpreter.command245(); // Replay the same decoded clip with a new source node.
+    const replacement = buffer._sourceNode;
+    assert.notEqual(replacement, source);
+    source.onended();
+    assert.equal(AudioManager._bgsBuffer, buffer);
+    assert.equal(buffer._sourceNode, replacement);
+    assert.equal(requests.length, 1);
+
+    buffer._gainNode = gainNode;
+    interpreter._params = list[66].parameters;
+    interpreter.command246();
+    AudioCache.maxSize = 0;
+    audio.currentTime = fadeEnd;
+    replacement.onended();
+    assert.equal(buffer.isPlaying(), false);
+    assert.equal(AudioManager._bgsBuffer, null);
+    assert.equal(AudioManager._cache.get(request.url), null);
+});
+
 test('a faded ambience keeps a required preload while a discarded ME resumes the current music', () => {
     const {AudioManager, play, requests, decoding, pcm, scheduled, ResourceHandler, Graphics, failThroughBackoff} =
         audioEngine();
@@ -1111,12 +1157,29 @@ function mapAssetPreloads(context, activeMap) {
     context.$gameMap = {mapId: () => activeMap};
     context.$gamePlayer = {newMapId: () => destination, performTransfer() { activeMap = destination; }};
     context.Scene_Map = class { createDisplayObjects() {} };
-    context.ImageManager = {releaseItem() {}, reserveNormalBitmap() {}};
+    const imageLoads = [];
+    context.Bitmap = {load(url) {
+        imageLoads.push(url);
+        return {width: 1444, height: 1311, isReady: () => true, isRequestOnly: () => false, addLoadListener() {}};
+    }};
+    vm.runInContext(methods(core, 'function ImageCache()', 'function RequestQueue()'), context);
+    const imageCache = new context.ImageCache();
+    context.ImageManager = {_imageCache: imageCache};
+    vm.runInContext(methods(managers, 'ImageManager._generateCacheKey =', 'ImageManager.loadAnimation ='), context);
+    vm.runInContext(methods(managers, 'ImageManager.loadNormalBitmap =', 'ImageManager.clear ='), context);
+    vm.runInContext(methods(managers, 'ImageManager.reserveNormalBitmap =', 'ImageManager.setDefaultReservationId ='), context);
+    vm.runInContext(methods(preloadScript, 'ImageCache.prototype.releaseItem =', 'ImageCache.prototype.addContainer ='), context);
+    vm.runInContext(methods(preloadScript, 'ImageManager.releaseItem =', 'ImageManager.releaseContainer ='), context);
     vm.runInContext(methods(scenes, 'Scene_Map.prototype.onMapLoaded =', 'Scene_Map.prototype.start ='), context);
     vm.runInContext(preloadScript.slice(preloadScript.indexOf('Scene_Map.prototype.releaseAssets =')), context);
+    let reservationId = 0;
     return {
         containers,
+        imageLoads,
+        cachedImage(url) { return imageCache.get(context.ImageManager._generateCacheKey(url, 0)); },
         loadMap(target) {
+            context.ImageManager.releaseReservation(reservationId);
+            context.ImageManager._defaultReservationId = ++reservationId;
             destination = target;
             const scene = new context.Scene_Map();
             scene._transfer = target !== undefined;
@@ -1202,6 +1265,47 @@ test('Toast Grave reuses its notes after reopening a menu and releases them when
     restoreMap(92); // Loading a slot replaces $gameMap before Scene_Map.create.
     loadMap();
     assert.ok(notes.every(name => !AudioManager._cache.get(name)));
+});
+
+test('the Basil Memories route keeps shared polaroid atlases until the party leaves', () => {
+    const {context} = audioEngine();
+    const route = [310, 311, 312, 313, 314, 315, 316, 317, 318, 80];
+    const exits = [2, 1, 1, 4, 1, 8, 1, 1, 6];
+    const names = ['atlases/BlackSpaceAtlas_01', 'atlases/BlackSpaceAtlas_02'];
+    const urls = names.map(name => 'img/' + name + '.png');
+    const {containers, imageLoads, cachedImage, loadMap} = mapAssetPreloads(context, route[0]);
+    const commonEvents = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/CommonEvents.json'), 'utf8'));
+    assert.ok(commonEvents[31].list.some(entry => entry.parameters[0] ===
+        '$gamePlayer.reserveTransfer(mapId, x, y, direction, 2);'));
+
+    loadMap(route[0]);
+    const originals = urls.map(cachedImage);
+    assert.ok(originals.every(Boolean));
+    // Simulate a full image cache when the next map builds its Spriteset_Map.
+    // Stock MV has already detached the prior scene's reservation at that point.
+    context.ImageCache.limit = 1;
+    context.Scene_Map.prototype.createDisplayObjects = function () {
+        if (context.$gameMap.mapId() === 311) {
+            context.ImageManager.loadNormalBitmap('img/characters/%24bs_mari_hair.png', 0);
+        }
+    };
+    for (const [index, exit] of exits.entries()) {
+        const source = route[index];
+        const destination = route[index + 1];
+        assert.ok(names.every(name => containers.find(map => map.MapId === source).Images.includes(name)));
+        const originalMap = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/Map' + source + '.json'), 'utf8'));
+        assert.ok(originalMap.events[exit].pages.some(page =>
+            page.list.some(entry => entry.parameters[0] === '$gameVariables.setValue(9, ' + destination + ');') &&
+            page.list.some(entry => entry.code === 117 && entry.parameters[0] === 31)));
+        loadMap(destination);
+        if (destination !== 80) {
+            for (const [index, url] of urls.entries()) assert.equal(cachedImage(url), originals[index]);
+        }
+    }
+
+    assert.equal(context.$gameMap.mapId(), 80);
+    assert.deepEqual(imageLoads.filter(url => urls.includes(url)), urls);
+    assert.deepEqual(urls.map(cachedImage), [null, null]);
 });
 
 test('duplicate system reservations share one pending sound and preserve its retry', () => {
