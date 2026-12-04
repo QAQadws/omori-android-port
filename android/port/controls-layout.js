@@ -423,17 +423,20 @@
                 for (const [range, drag] of activeRanges) if (drag.pointer === event.pointerId) activeRanges.delete(range);
             }, true);
         }
-        panel.addEventListener('input', event => {
+        panel.addEventListener('touchmove', event => {
+            if (Array.from(event.changedTouches).some(touch => {
+                const drag = activeRanges.get(touch.target);
+                return drag && drag.interrupted;
+            })) event.preventDefault();
+        }, {capture:true, passive:false});
+        panel.addEventListener('mousemove', event => {
             const drag = activeRanges.get(event.target);
-            if (!drag || drag.heldValue === undefined) return;
-            // Chromium's native slider can keep dragging after pointer capture ends.
-            event.target.value = drag.heldValue;
-            event.stopPropagation();
+            if (drag && drag.interrupted) event.preventDefault();
         }, true);
         function releasePointers() {
             releaseDrag();
             for (const release of releaseButtons) release();
-            for (const [range, drag] of activeRanges) drag.heldValue = range.value;
+            for (const drag of activeRanges.values()) drag.interrupted = true;
         }
         opacity.input.addEventListener('input', () => { current.opacity = Number(opacity.input.value); applyOpacity(); });
         for (const id of groupIds) {

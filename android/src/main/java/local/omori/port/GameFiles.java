@@ -43,10 +43,15 @@ public final class GameFiles {
     private final Runnable finish;
     private final Consumer<String> exportLetter;
     private final Consumer<Boolean> recoverGame;
+    private final NameEditor nameEditor;
     private final Set<String> files = new HashSet<>();
     private final Map<String, String> foldedFiles = new HashMap<>();
     private final Map<String, Set<String>> children = new HashMap<>();
     private final Map<File, SaveFingerprint> saveFingerprints = new HashMap<>();
+
+    interface NameEditor {
+        void show(long request, String name, int maxLength);
+    }
 
     private static final class SaveFingerprint {
         private final BasicFileAttributes attributes;
@@ -65,13 +70,14 @@ public final class GameFiles {
     }
 
     GameFiles(Context context, Runnable finish, Consumer<String> exportLetter,
-            Consumer<Boolean> recoverGame) throws IOException, JSONException {
+            Consumer<Boolean> recoverGame, NameEditor nameEditor) throws IOException, JSONException {
         this.assets = context.getAssets();
         this.preferences = context.getSharedPreferences("omori", Context.MODE_PRIVATE);
         beginPage();
         this.finish = finish;
         this.exportLetter = exportLetter;
         this.recoverGame = recoverGame;
+        this.nameEditor = nameEditor;
         this.saveDir = new File(context.getFilesDir(), "save").getCanonicalFile();
         if (!saveDir.isDirectory() && !saveDir.mkdirs()) {
             throw new IOException("Cannot create the game save directory");
@@ -136,6 +142,13 @@ public final class GameFiles {
     public boolean saveGameLanguage(String code) {
         if (!"sc".equals(code) && !"en".equals(code)) return false;
         return preferences.edit().putString("language", code).commit();
+    }
+
+    @JavascriptInterface
+    public boolean requestNameInput(long request, String name, int maxLength) {
+        if (name == null || maxLength < 1 || maxLength > 99) return false;
+        nameEditor.show(request, name, maxLength);
+        return true;
     }
 
     private String indexedFile(String path) {

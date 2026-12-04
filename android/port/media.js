@@ -94,6 +94,19 @@
             return buffer instanceof WebAudio && !buffer.isReady();
         }
 
+        AudioManager.areAllSECompleted = function () {
+            return this._seBuffers.every(buffer => !buffer.isPlaying() && !(isPending(buffer) && buffer._autoPlay));
+        };
+        const waitForEffects = Game_Interpreter.prototype.updateWaitMode;
+        Game_Interpreter.prototype.updateWaitMode = function () {
+            // SRD Wait Options only recognizes effects with an active source node.
+            if (this._waitMode === 'se') {
+                if (!AudioManager.areAllSECompleted()) return true;
+                this._waitMode = '';
+            }
+            return waitForEffects.call(this);
+        };
+
         function cancelPending(cache, buffer) {
             if (!isPending(buffer)) return;
             const item = Object.values(cache._items).find(entry => entry.buffer === buffer);

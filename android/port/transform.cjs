@@ -248,6 +248,16 @@ exports.transform = function transform(relativePath, source) {
     }
     if (relativePath === 'data/Skills.json') return adaptReleaseEnergySkills(source);
     source = adaptGameLanguage(relativePath, source);
+    if (relativePath === 'data/Troops.json') {
+        // Battle events can still be waiting when a faded audio source is retired.
+        for (const slot of ['_bgmBuffer', '_bgsBuffer']) {
+            const buffer = 'AudioManager.' + slot;
+            const faded = buffer + '._gainNode.gain.value <= 0';
+            source = source.replaceAll('Wait for Condition ' + faded,
+                'Wait for Condition !' + buffer + ' || !' + buffer + '._gainNode || ' + faded);
+        }
+        return source;
+    }
     // Each plugin redefines the same loader and immediately requests its templates.
     if (['YEP_EventCopier', 'YEP_EventMorpher', 'YEP_EventSpawner'].some(
         plugin => relativePath === 'js/plugins/' + plugin + '.js')) {
@@ -264,7 +274,7 @@ exports.transform = function transform(relativePath, source) {
         const start = source.indexOf('  $callEventMap = undefined;', source.indexOf('prototype.callEvent ='));
         const end = source.indexOf('\n};', source.indexOf('prototype.insertCallEventData =', start));
         if (start < 0 || end < 0) throw new Error('Android port could not locate the CallEvent wait and dispatch');
-        return source.slice(0, start) + `  const map = OmoriAndroid.callEventMap(mapId);
+        return source.slice(0, start) + `  const map = OmoriAndroid.callEventMap(mapId, this);
   if (!map) {
     this.wait(1);
     this._index--;
@@ -311,12 +321,9 @@ exports.transform = function transform(relativePath, source) {
         source = replaceRequired(source, 'function(name = "", max = 7, wait = true) {',
             'function(name = "", max = LanguageManager.getMessageData("XX_BLUE.Omori_Name_Input").max_chars || 7, wait = true) {');
         source = replaceRequired(source, '        case "{confirm}":', `        case "{systemKeyboard}":
-        case "{systemKeyboardSc}": {
-          const name = this._nameWindow;
-          const value = window.prompt('omori-name-input:' + name._maxCharacters, name.name());
-          if (value !== null) name.clearName(value);
+        case "{systemKeyboardSc}":
+          if (!OmoriAndroid.editPlayerName(this._nameWindow)) this.playBuzzerSound();
           break;
-        }
         case "{confirm}":`);
         const labels = 'VirtualKeyboard["{confirm}"] = "OK"';
         return replaceRequired(source, labels, `// The bundled game has no candidate dictionary for the phonetic keyboard.

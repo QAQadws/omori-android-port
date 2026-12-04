@@ -34,7 +34,8 @@ function game(options = {}) {
         performance: {now: options.now || (() => 0)},
         addEventListener: noop, fetch: options.fetch, console: {error: error => errors.push(error)},
         OmoriGamepad: {install: noop}, OmoriAndroidMedia: {install: noop, setEditing: noop, setWindowActive: noop},
-        OmoriPersistence: {failSaveMap: () => false},
+        OmoriPersistence: {failSaveMap: () => false, isLoadingSaveScene: () => false, trackEventRead: noop,
+            pendingEventFile: noop, stageEventFile: () => false},
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {

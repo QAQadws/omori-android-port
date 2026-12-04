@@ -528,10 +528,30 @@ test('a native window interruption ends the current layout gesture and keeps the
     await touch('touchStart', {x:slider.x - slider.width/4,y:slider.y});
     const draftOpacity = await evaluate('document.querySelector(".layout-opacity input").value');
     await interrupt();
+    await evaluate('document.querySelector(".layout-opacity input").focus()');
+    await send('Input.dispatchKeyEvent', {type:'rawKeyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+    await send('Input.dispatchKeyEvent', {type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+    const nextOpacity = await evaluate('document.querySelector(".layout-opacity input").value');
+    assert.ok(Number(nextOpacity) > Number(draftOpacity), 'the keyboard can take over an interrupted slider');
     await touch('touchMove', {x:slider.x + slider.width/4,y:slider.y});
     await touch('touchEnd');
-    assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), draftOpacity,
+    assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), nextOpacity,
         'an interrupted slider retains its last chosen value');
+    await send('Emulation.setTouchEmulationEnabled', {enabled:false});
+    const mouse = (type, x, buttons) => send('Input.dispatchMouseEvent', {
+        type,x,y:slider.y,button:type === 'mouseMoved' ? 'none' : 'left',buttons,clickCount:1
+    });
+    await mouse('mousePressed', slider.x, 1);
+    await interrupt();
+    const mouseOpacity = await evaluate('document.querySelector(".layout-opacity input").value');
+    await send('Input.dispatchKeyEvent', {type:'rawKeyDown',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+    await send('Input.dispatchKeyEvent', {type:'keyUp',key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39});
+    const keyOpacity = await evaluate('document.querySelector(".layout-opacity input").value');
+    assert.ok(Number(keyOpacity) > Number(mouseOpacity));
+    await mouse('mouseMoved', slider.x + slider.width/4, 1);
+    await mouse('mouseReleased', slider.x + slider.width/4, 0);
+    assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), keyOpacity);
+    await send('Emulation.setTouchEmulationEnabled', {enabled:true,maxTouchPoints:2});
     await tap('.layout-move');
     const start = await point(face);
     await touch('touchStart', start);
@@ -571,6 +591,62 @@ test('a reloaded page consumes held Android inputs and keeps fresh edges from ea
     await read();
     await report(11, mask, 1, 0);
     assert.deepEqual(await read(), [true, false, true, false]);
+});
+
+test('a fresh confirm survives a device handoff or reconnect between frames without retriggering an overlapping hold', browserTestOptions, async t => {
+    const {evaluate, point, send} = await openFixture(t);
+    await evaluate(browserGamepad());
+    const a = await point(faceButton(0));
+    const finger = down => send('Input.dispatchTouchEvent', {type:down ? 'touchStart' : 'touchEnd',
+        touchPoints:down ? [{id:1,x:a.x,y:a.y}] : []});
+    const pad = (id, pressed) => evaluate("OmoriGamepad.updateNativePad(" + id + ",'Controller'," + Number(pressed) + ",0,0)");
+    const frame = () => evaluate("Input.update(); [Input.isPressed('ok'),Input.isTriggered('ok')]");
+    await finger(true);
+    assert.deepEqual(await frame(), [true,true]);
+    await finger(false);
+    await pad(4, true);
+    assert.deepEqual(await frame(), [true,true], 'touch released before hardware confirmed');
+    await evaluate('OmoriGamepad.removeNativePad(4)');
+    await pad(5, true);
+    assert.deepEqual(await frame(), [true,true], 'the replacement device made a new press');
+    await finger(true);
+    assert.deepEqual(await frame(), [true,false], 'the original controller still owns Confirm');
+    await pad(5, false);
+    await pad(5, true);
+    assert.deepEqual(await frame(), [true,false], 'the held touch prevents another Confirm');
+    await finger(false);
+    await pad(5, false);
+    await finger(true);
+    assert.deepEqual(await frame(), [true,true], 'hardware released before touch confirmed');
+    await finger(false);
+    assert.deepEqual(await frame(), [false,false]);
+    await evaluate("Input.keyMapper[90] = 'ok'");
+    const key = (type, code = 90) => send('Input.dispatchKeyEvent', {
+        type, key:String.fromCharCode(code).toLowerCase(), code:'Key'+String.fromCharCode(code), windowsVirtualKeyCode:code
+    });
+    await pad(5, true);
+    assert.deepEqual(await frame(), [true,true]);
+    await pad(5, false);
+    await key('rawKeyDown');
+    assert.deepEqual(await frame(), [true,true], 'hardware released before a keyboard Confirm');
+    await finger(true);
+    assert.deepEqual(await frame(), [true,false], 'the keyboard still owns Confirm');
+    await key('keyUp');
+    await finger(false);
+    await key('rawKeyDown');
+    assert.deepEqual(await frame(), [true,true]);
+    await key('keyUp');
+    await finger(true);
+    assert.deepEqual(await frame(), [true,true], 'keyboard released before touch confirmed');
+    await finger(false);
+    await evaluate("Input.keyMapper[74] = 'ok'");
+    await key('rawKeyDown');
+    assert.deepEqual(await frame(), [true,true]);
+    await key('rawKeyDown', 74);
+    await key('keyUp');
+    assert.deepEqual(await frame(), [true,false], 'a second keyboard binding still owns Confirm');
+    await key('keyUp', 74);
+    assert.deepEqual(await frame(), [false,false]);
 });
 
 test('keyboard activation of a focused touch button does not also invoke its gameplay key binding', browserTestOptions, async t => {

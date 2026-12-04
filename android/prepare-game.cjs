@@ -47,7 +47,7 @@ function stage(source, relative) {
     if (relative.endsWith('.yaml')) {
         const data = yaml.safeLoad(fs.readFileSync(source, 'utf8'));
         writeText(target, JSON.stringify(data === undefined ? null : data));
-    } else if (relative === 'data/Skills.json' || relative === 'data/Map328.json' ||
+    } else if (relative === 'data/Skills.json' || relative === 'data/Troops.json' || relative === 'data/Map328.json' ||
             (relative.startsWith('js/') && relative.endsWith('.js'))) {
         writeText(target, transform(relative, fs.readFileSync(source, 'utf8')));
     } else if (relative === 'index.html') {

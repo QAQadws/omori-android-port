@@ -190,12 +190,15 @@
         if (!('selfVariables' in contents)) contents.selfVariables = new Game_SelfVariables();
         if (!('eventData' in contents)) contents.eventData = new Game_EventData();
         const followers = contents.player._followers;
+        const vehicles = contents.map._vehicles;
+        const vehicleTypes = ['boat', 'ship', 'airship'];
         if (!(contents.selfVariables instanceof Game_SelfVariables) || !record(contents.selfVariables._data) ||
             !(contents.eventData instanceof Game_EventData) || !record(contents.eventData._data) ||
             !record(contents.selfSwitches._data) || !Array.isArray(contents.switches._data) ||
             !Array.isArray(contents.variables._data) || !Array.isArray(contents.actors._data) ||
             !Array.isArray(contents.party._actors) || !Array.isArray(contents.map._events) ||
-            !Array.isArray(contents.map._vehicles) || contents.map._vehicles.some(vehicle => !(vehicle instanceof Game_Vehicle)) ||
+            !Array.isArray(contents.map._commonEvents) || !Array.isArray(vehicles) || vehicles.length !== vehicleTypes.length ||
+            vehicleTypes.some((type, i) => !(vehicles[i] instanceof Game_Vehicle) || vehicles[i]._type !== type) ||
             contents.map._events.some(event => event != null && !(event instanceof Game_Event)) ||
             !(contents.map._interpreter instanceof Game_Interpreter) ||
             !(followers instanceof Game_Followers) || !Array.isArray(followers._data) || !followers._data.length ||
@@ -281,6 +284,7 @@
         const previousClass = SceneManager._previousClass;
         const controls = EXA.FC;
         const {followerControl, followerControlId, followerStop, followerCollision} = controls;
+        const cutscenes = Object.assign({}, Permanent_Manager.cutsceneData());
         return () => {
             restoreGame();
             Graphics.frameCount = frameCount;
@@ -292,6 +296,7 @@
             SceneManager._stack = stack;
             SceneManager._previousClass = previousClass;
             Object.assign(controls, {followerControl, followerControlId, followerStop, followerCollision});
+            Permanent_Manager._cutsceneData = cutscenes;
         };
     }
 
@@ -345,6 +350,45 @@
         if (!scene || SceneManager._scene !== scene) return;
         if (checkpoint && checkpoint.target === scene) return checkpoint;
         if (ordinaryLoad && ordinaryLoad.target === scene) return ordinaryLoad;
+    }
+
+    function pendingEventFile(key) {
+        const load = activeSaveMap(SceneManager._scene);
+        return load && load.eventFiles && load.eventFiles.get(key);
+    }
+
+    function stageEventFile(key, text) {
+        const load = activeSaveMap(SceneManager._scene);
+        if (!load || !/^save\/(?:TITLEDATA|CUTSCENE\.json|___for_[^/]*___\.txt)$/.test(key)) return false;
+        if (!load.eventFiles) load.eventFiles = new Map();
+        load.eventFiles.set(key, text);
+        return true;
+    }
+
+    function trackEventRead(interpreter, map) {
+        const load = activeSaveMap(SceneManager._scene);
+        if (!load) return;
+        if (!map) {
+            if (!load.eventReads) load.eventReads = new Map();
+            load.eventReads.set(interpreter, interpreter.currentCommand());
+        } else if (load.eventReads) load.eventReads.delete(interpreter);
+    }
+
+    function hasWaitingEvent(load) {
+        if (!load.eventReads || !load.eventReads.size) return false;
+        function waiting(interpreter) {
+            while (interpreter) {
+                if (interpreter._list && load.eventReads.has(interpreter) &&
+                    load.eventReads.get(interpreter) === interpreter.currentCommand()) return true;
+                interpreter = interpreter._childInterpreter;
+            }
+            return false;
+        }
+        // Changing a parallel event page replaces its interpreter, even on the same map.
+        // A read requested by that old page must not hold the new scene open.
+        const ownerWaiting = event => event && waiting(event._interpreter);
+        return waiting($gameMap._interpreter) || $gameMap._events.some(ownerWaiting) ||
+            $gameMap._commonEvents.some(ownerWaiting) || waiting($gameTroop._interpreter);
     }
 
     function failSaveMap(scene, error) {
@@ -564,6 +608,7 @@
                 if (load && next && this._scene === next && next !== load.target) {
                     load.target = next;
                     load.updated = false;
+                    if (load.eventReads) load.eventReads.clear();
                 }
             }
         };
@@ -577,21 +622,29 @@
             }
             const load = activeSaveMap(stage);
             if (!load || !load.updated || !this._rendered || (SceneManager._nextScene && SceneManager._nextScene !== stage) ||
-                !SceneManager.isFocus() || (window.OmoriControls && OmoriControls.isEditing())) return;
+                !SceneManager.isFocus() || (window.OmoriControls && OmoriControls.isEditing()) || hasWaitingEvent(load)) return;
             // OMORI marks the frame rendered even when Pixi skips a lost WebGL context.
             const gl = this._renderer && this._renderer.gl;
             if (gl && gl.isContextLost()) return;
-            if (load === ordinaryLoad) {
-                ordinaryLoad = undefined;
-                return;
+            if (load === ordinaryLoad) ordinaryLoad = undefined;
+            else {
+                try {
+                    consumeHangmanCheckpoint(load.fingerprint);
+                    // Clock time spent booting or loading the map is not resumed playtime.
+                    Playtime_Manager.clear();
+                    checkpoint = undefined;
+                } catch (error) {
+                    abandonCheckpoint(SceneManager, error);
+                    return;
+                }
             }
-            try {
-                consumeHangmanCheckpoint(load.fingerprint);
-                // Clock time spent booting or loading the map is not resumed playtime.
-                Playtime_Manager.clear();
-                checkpoint = undefined;
-            } catch (error) {
-                abandonCheckpoint(SceneManager, error);
+            // Story scripts may write souvenirs, title state and cutscene flags during the first update.
+            if (load.eventFiles) {
+                const fs = require('fs');
+                for (const [key, text] of load.eventFiles) {
+                    try { fs.writeFileSync(key, text); }
+                    catch (error) { console.warn('Could not persist ' + key, error); }
+                }
             }
         };
 
@@ -668,6 +721,7 @@
 
     window.OmoriPersistence = {
         install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, failSaveMapAudio,
-        tagSaveContents, savePreview
+        tagSaveContents, savePreview, trackEventRead, isLoadingSaveScene: scene => !!activeSaveMap(scene),
+        pendingEventFile, stageEventFile
     };
 })();

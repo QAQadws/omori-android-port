@@ -8,6 +8,8 @@
     let switching = false;
     let windowActive = true;
     let rendererReady = true;
+    let nextNameRequest = Date.now();
+    let nameInput = null;
     let foregroundSince = null;
     let foregroundTime = 0;
 
@@ -17,7 +19,7 @@
 
     function playtimeNow() {
         const now = performance.now();
-        if (windowActive && rendererReady && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
+        if (windowActive && rendererReady && !nameInput && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
             if (foregroundSince === null) foregroundSince = now;
             return foregroundTime + now - foregroundSince;
         }
@@ -30,7 +32,25 @@
 
     function syncGameActivity() {
         playtimeNow();
-        if (window.OmoriAndroidMedia) OmoriAndroidMedia.setWindowActive(windowActive && rendererReady);
+        if (window.OmoriAndroidMedia) OmoriAndroidMedia.setWindowActive(windowActive && rendererReady && !nameInput);
+    }
+
+    function editPlayerName(nameWindow) {
+        if (nameInput) return false;
+        const id = ++nextNameRequest;
+        if (!host.requestNameInput(id, nameWindow.name(), nameWindow._maxCharacters)) return false;
+        nameInput = {id, nameWindow, scene: SceneManager._scene};
+        syncGameActivity();
+        return true;
+    }
+
+    function finishPlayerName(id, value) {
+        if (!nameInput || nameInput.id !== id) return;
+        const {scene, nameWindow} = nameInput;
+        nameInput = null;
+        if (scene === SceneManager._scene && typeof value === 'string') nameWindow.clearName(value);
+        OmoriGamepad.resetWindowInput();
+        syncGameActivity();
     }
 
     function setWindowActive(active) {
@@ -115,7 +135,9 @@
     };
 
     function readText(file) {
-        const text = host.readText(normalize(file));
+        const key = normalize(file);
+        const pending = window.OmoriPersistence && OmoriPersistence.pendingEventFile(key);
+        const text = typeof pending === 'string' ? pending : host.readText(key);
         if (text == null) throw new Error('Cannot read game file: ' + file);
         return text;
     }
@@ -168,7 +190,7 @@
         Graphics.endLoading();
     }
 
-    function callEventMap(mapId) {
+    function readCallEventMap(mapId) {
         // The currently published map already contains its own event pages.
         if (window.$dataMap && publishedMapIds.get($dataMap) === mapId) return $dataMap;
         let entry = callEventMaps.get(mapId);
@@ -176,7 +198,15 @@
             const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
             if (mapId <= 0 || !host.exists(key)) return emptyCallEventMap;
             entry = {map: null, failed: false};
-            const retry = ResourceHandler.createLoader(key, read);
+            const retry = ResourceHandler.createLoader(key, read, () => {
+                // The interpreter polls the read from its own update. Unwind that update
+                // before restoring its old globals, just as for a synchronous event error.
+                if (window.OmoriPersistence && OmoriPersistence.isLoadingSaveScene(SceneManager._scene)) {
+                    callEventMaps.delete(mapId);
+                    retry.cancel();
+                    throw entry.error;
+                }
+            });
             entry.retry = retry;
             callEventMaps.set(mapId, entry);
             read();
@@ -191,6 +221,7 @@
                 } catch (error) {
                     if (callEventMaps.get(mapId) !== entry) return;
                     console.error(error);
+                    entry.error = error;
                     entry.failed = true;
                 }
             }
@@ -204,8 +235,17 @@
         return entry.map;
     }
 
+    function callEventMap(mapId, interpreter) {
+        const map = readCallEventMap(mapId);
+        if (interpreter && window.OmoriPersistence) OmoriPersistence.trackEventRead(interpreter, map);
+        return map;
+    }
+
     const fs = {
-        existsSync(file) { return host.exists(normalize(file)); },
+        existsSync(file) {
+            const key = normalize(file);
+            return (window.OmoriPersistence && typeof OmoriPersistence.pendingEventFile(key) === 'string') || host.exists(key);
+        },
         readdirSync(directory) {
             const names = host.list(normalize(directory));
             if (names == null) throw new Error('Cannot list game directory: ' + directory);
@@ -233,7 +273,10 @@
             if (!host.makeSaveDir(normalize(directory))) throw new Error('Cannot create save directory: ' + directory);
         },
         writeFileSync(file, text) {
-            if (!host.writeSave(normalize(file), String(text))) throw new Error('Cannot write save file: ' + file);
+            const key = normalize(file);
+            const data = String(text);
+            if (window.OmoriPersistence && OmoriPersistence.stageEventFile(key, data)) return;
+            if (!host.writeSave(key, data)) throw new Error('Cannot write save file: ' + file);
         },
         writeFile(file, text, callback) {
             Promise.resolve().then(() => fs.writeFileSync(file, text)).then(() => callback(null), callback);
@@ -449,17 +492,20 @@
                 playtimeNow();
             }
             OmoriAndroidMedia.setEditing(editing);
-            if (!editing) return updateMain.call(this);
-            // Keep button releases current and discard time spent arranging controls.
+            if (!editing && !nameInput) return updateMain.call(this);
+            // Process releases without advancing the scene or accumulating catch-up time.
             this._currentTime = this._getTimeInMsWithoutMobileSafari();
             this.updateInputData();
             this.requestUpdate();
         };
         window.addEventListener('resize', () => {
             // MV clears the canvas when resizing it. Redraw the paused scene for the editor.
-            if (window.OmoriControls && OmoriControls.isEditing()) requestAnimationFrame(() => SceneManager.renderScene());
+            if (isEditingLayout() || nameInput) requestAnimationFrame(() => SceneManager.renderScene());
         });
     }
 
-    window.OmoriAndroid = { install, start, loadEventTemplate, callEventMap, cancelMapLoad, playtimeNow, setWindowActive };
+    window.OmoriAndroid = {
+        install, start, loadEventTemplate, callEventMap, cancelMapLoad, playtimeNow, setWindowActive,
+        editPlayerName, finishPlayerName
+    };
 })();

@@ -197,11 +197,28 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     new ctx.Scene_Boot().start();
     assert.equal(target, 'title');
     assert.equal(files.get(44), damagedCheckpoint);
+    const truncated = JSON.parse(saved);
+    truncated.map._vehicles['@a'].pop(); // An incomplete table still contains only valid Game_Vehicle objects.
+    set(44, JSON.stringify(truncated));
+    assert.throws(() => read(`(() => {
+        const before = $gameMap, slot = JsonEx.parse(StorageManager.load(44));
+        try {
+            $gameMap = slot.map;
+            $gameMap.roundXWithDirection = x => x;
+            $gameMap.roundYWithDirection = y => y;
+            slot.player.getOnVehicle();
+        } finally { $gameMap = before; }
+    })()`), /pos/);
+    new ctx.Scene_Boot().start();
+    assert.equal(target, 'title');
+    assert.equal(ctx.StorageManager.load(44), JSON.stringify(truncated));
     for (const damage of [
         () => '{',
         data => { delete data.player; },
         data => { data.map._mapId = 9999; },
         data => { data.map._events['@a'][6] = {}; },
+        data => { data.map._vehicles['@a'].splice(0); },
+        data => { data.map._commonEvents = null; },
         data => { data.player._followers = null; },
         data => { data.player._followers._data = []; },
         data => { data.player._followers._data['@a'][0] = null; },
@@ -477,6 +494,131 @@ test('loads follow a transfer queued by the saved event until the destination ei
                 assert.equal(ctx.$gameParty.id, id);
                 assert.throws(() => ctx.SceneManager.catchException(Error('later error')), /later error/);
             }
+        }
+    }
+});
+
+function attachAndroidFiles(ctx, read, files) {
+    ctx.OmoriHost.gameLanguage = () => 'sc';
+    ctx.OmoriHost.exists = key => key === 'save' || files.has(key) || fs.existsSync(path.join(root, key));
+    ctx.OmoriHost.readText = key => files.get(key) || null;
+    ctx.OmoriHost.writeSave = (key, value) => {files.set(key, value); return true;};
+    ctx.Utils = {};
+    ctx.OmoriLanguageGame = {install() {}};
+    ctx.console.error = () => {};
+    read(source('android/port/runtime.js'));
+    ctx.OmoriAndroid.install([]);
+}
+
+test('a checkpoint waits for the restored excavation timer to receive its remote event page', async () => {
+    const commands = JSON.parse(source('data/Map109.json')).events[2].pages[1].list;
+    const index = commands.findIndex(command => command.code === 356 && command.parameters[0].startsWith('CallEvent '));
+    assert.ok(index >= 0);
+    for (const result of ['loaded', 'failed', 'page changed']) {
+        const {ctx, files, read} = ordinaryLoadFixture();
+        attachAndroidFiles(ctx, read, files);
+        read(source('js/rpg_objects.js'));
+        read('Game_Interpreter.requestImages = function() {};');
+        const file = 'js/plugins/YEP_CallEvent.js';
+        read(transform(file, source(file)));
+        ctx.ResourceHandler = {};
+        const core = transform('js/rpg_core.js', source('js/rpg_core.js'));
+        read(core.slice(core.indexOf('ResourceHandler._reloaders = [];')));
+        ctx.ResourceHandler._defaultRetryInterval = [];
+        const interpreter = new ctx.Game_Interpreter();
+        const activeEvent = {_interpreter: interpreter};
+        ctx.$gameMap = {mapId: () => 109, _events: [null, activeEvent], _commonEvents: []};
+        ctx.$gameTroop = {};
+        interpreter.setup(commands, 2);
+        interpreter._index = index;
+        let finish;
+        ctx.fetch = url => {
+            assert.equal(url, '/data/Map108.json');
+            return new Promise(resolve => {finish = resolve;});
+        };
+        ctx.Playtime_Manager.clear = () => {};
+        files.set(44, 'saved timer');
+        ctx.StorageManager.remove = id => files.delete(id);
+        ctx.OmoriPersistence.install();
+        ctx.OmoriPersistence.resumeHangmanCheckpoint({fadeOutAll() {}});
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        map.update = () => {if (activeEvent._interpreter) interpreter.executeCommand();};
+        ctx.SceneManager.updateScene();
+        ctx.Graphics.render(map);
+        assert.equal(files.get(44), 'saved timer');
+        if (result === 'page changed') activeEvent._interpreter = null;
+        finish(result === 'loaded' ? {ok: true, text: () => source('data/Map108.json')} : {ok: false, status: 503});
+        await new Promise(resolve => setImmediate(resolve));
+        if (result !== 'page changed') {
+            ctx.Graphics.render(map);
+            assert.equal(files.get(44), 'saved timer', 'the interpreter must receive its page first');
+        }
+        try { ctx.SceneManager.updateScene(); } catch (error) { ctx.SceneManager.catchException(error); }
+        if (result === 'failed') {
+            assert.ok(ctx.SceneManager._nextScene instanceof ctx.Scene_OmoriTitleScreen);
+            assert.equal(files.get(44), 'saved timer');
+            assert.equal(ctx.ResourceHandler.exists(), false);
+        } else {
+            ctx.Graphics.render(map);
+            assert.equal(files.has(44), false);
+            if (result === 'loaded') assert.ok(interpreter._childInterpreter);
+        }
+    }
+});
+
+test('a failed restored event cannot change the title, unlock a cutscene or leave an ending letter', () => {
+    const {ctx, read, files} = ordinaryLoadFixture();
+    attachAndroidFiles(ctx, read, files);
+    ctx.StorageManager.localFileDirectoryPath = () => '/save/';
+    const fs = ctx.require('fs');
+    const title = 'save/TITLEDATA', cutscenes = 'save/CUTSCENE.json', letter = 'save/___for_SUNNY___.txt';
+    files.set(title, '448');
+    files.set(cutscenes, '{"pluto":true}');
+    ctx.Permanent_Manager.load();
+    const fixes = 'js/plugins/GTP_OmoriFixes.js';
+    const plugin = transform(fixes, source(fixes));
+    ctx.$ = ctx.Gamefall.OmoriFixes;
+    read(plugin.match(/\$\.Print_Something_Txt = function\(\) \{[\s\S]*?\r?\n\t\}/)[0]);
+    const yin = source('js/plugins/YIN_OmoriFixes.js');
+    const write = yin.indexOf('DataManager.writeToFile = function(');
+    read(yin.slice(write, yin.indexOf('\n}', write) + 2));
+    const force = plugin.indexOf('static forceWriteToFile(');
+    read('DataManager.forceWriteToFile = function ' + plugin.slice(force + 7, plugin.indexOf('\n\t\t}', force) + 4));
+    const car = JSON.parse(source('data/Map013.json')).events[83].pages[0].list;
+    const boss = JSON.parse(source('data/Map126.json')).events[1].pages[5].list;
+    const script = (commands, pattern) => commands.find(c => c.code === 355 && pattern.test(c.parameters[0])).parameters[0];
+    const events = [script(car, /forceWriteToFile/), script(car, /Print_Something_Txt/), script(boss, /addCutscene/)];
+    let playerName = 'SUNNY';
+    ctx.$gameActors = {actor: () => ({name: () => playerName})};
+    ctx.OmoriPersistence.install();
+    for (const fail of [true, false]) {
+        const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+        menu.loadGame();
+        menu.terminate();
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        playerName = 'SUNNY';
+        map.update = () => events.forEach(line => read(line));
+        ctx.SceneManager.updateScene();
+        assert.equal(fs.readFileSync(title), '0');
+        assert.equal(fs.existsSync(letter), true);
+        assert.equal(ctx.Permanent_Manager.isCutsceneSkippable('space_ex_boyfriend'), true);
+        assert.equal(files.get(title), '448');
+        assert.equal(files.has(letter), false);
+        assert.deepEqual(JSON.parse(files.get(cutscenes)), {pluto: true});
+        if (fail) {
+            ctx.SceneManager.catchException(Error('could not finish map setup'));
+            assert.equal(ctx.Permanent_Manager.isCutsceneSkippable('space_ex_boyfriend'), false);
+            assert.equal(fs.readFileSync(title), '448');
+            assert.equal(fs.existsSync(letter), false);
+        } else {
+            playerName = 'KEL';
+            ctx.Graphics.render(map);
+            assert.equal(files.get(title), '0');
+            assert.ok(files.get(letter).length > 100);
+            assert.equal(files.has('save/___for_KEL___.txt'), false);
+            assert.deepEqual(JSON.parse(files.get(cutscenes)), {pluto: true, space_ex_boyfriend: true});
         }
     }
 });

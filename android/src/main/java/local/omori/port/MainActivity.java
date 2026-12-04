@@ -27,7 +27,6 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.webkit.ConsoleMessage;
-import android.webkit.JsPromptResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -39,6 +38,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONException;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -75,7 +75,8 @@ public final class MainActivity extends Activity {
         try {
             GameFiles files = new GameFiles(this, () -> runOnUiThread(this::finish),
                     name -> runOnUiThread(() -> chooseLetterDestination(name)),
-                    english -> runOnUiThread(() -> showRecovery(game, english)));
+                    english -> runOnUiThread(() -> showRecovery(game, english)),
+                    (request, name, maxLength) -> runOnUiThread(() -> showNameInput(request, name, maxLength)));
             gameFiles = files;
             client = new GameWebClient(this, files, () -> {
                 if (controllers != null) controllers.resend();
@@ -101,15 +102,6 @@ public final class MainActivity extends Activity {
             game.setWebViewClient(client);
             game.setWebChromeClient(new WebChromeClient() {
                 @Override
-                public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
-                    String prefix = "omori-name-input:";
-                    if (view != game || !GameWebClient.ENTRY.equals(url)
-                            || !message.matches(prefix + "[1-9][0-9]?")) return false;
-                    showNameInput(defaultValue, Integer.parseInt(message.substring(prefix.length())), result);
-                    return true;
-                }
-
-                @Override
                 public boolean onConsoleMessage(ConsoleMessage message) {
                     String line = message.sourceId() + ":" + message.lineNumber() + " " + message.message();
                     if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) Log.e("OmoriGame", line);
@@ -132,9 +124,11 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void showNameInput(String name, int maxLength, JsPromptResult result) {
-        if (isFinishing() || isDestroyed()) {
-            result.cancel();
+    private void showNameInput(long request, String name, int maxLength) {
+        WebView owner = game;
+        if (owner == null || isFinishing() || isDestroyed()) return;
+        if (nameDialog != null) {
+            finishNameInput(owner, request, null);
             return;
         }
         boolean english = "en".equals(gameFiles.gameLanguage());
@@ -151,15 +145,28 @@ public final class MainActivity extends Activity {
         field.addView(input, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        String[] result = {null};
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle(english ? "Enter name" : "输入名字")
                 .setView(field)
-                .setNegativeButton(english ? "Cancel" : "取消", (ignored, which) -> result.cancel())
-                .setPositiveButton(english ? "Apply" : "应用", (ignored, which) -> result.confirm(input.getText().toString()))
-                .setOnCancelListener(ignored -> result.cancel())
+                .setNegativeButton(english ? "Cancel" : "取消", null)
+                .setPositiveButton(english ? "Apply" : "应用", (ignored, which) -> result[0] = input.getText().toString())
                 .create();
         nameDialog = dialog;
-        dialog.setOnDismissListener(ignored -> nameDialog = null);
+        dialog.setOnDismissListener(ignored -> {
+            if (nameDialog != dialog) return;
+            nameDialog = null;
+            finishNameInput(owner, request, result[0]);
+        });
+        SparseIntArray controllerKeys = new SparseIntArray();
+        dialog.setOnKeyListener((ignored, code, event) -> {
+            int button;
+            if (code == KeyEvent.KEYCODE_BUTTON_A || code == KeyEvent.KEYCODE_BUTTON_1) button = AlertDialog.BUTTON_POSITIVE;
+            else if (code == KeyEvent.KEYCODE_BUTTON_B || code == KeyEvent.KEYCODE_BUTTON_2) button = AlertDialog.BUTTON_NEGATIVE;
+            else return false;
+            clickOnControllerRelease(controllerKeys, event, dialog.getButton(button));
+            return true;
+        });
         input.setOnEditorActionListener((view, action, event) -> {
             boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                     || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
@@ -172,6 +179,13 @@ public final class MainActivity extends Activity {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         input.requestFocus();
         dialog.show();
+    }
+
+    private void finishNameInput(WebView owner, long request, String name) {
+        if (game != owner) return;
+        String value = name == null ? "null" : JSONObject.quote(name)
+                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        owner.evaluateJavascript("window.OmoriAndroid && OmoriAndroid.finishPlayerName(" + request + "," + value + ")", null);
     }
 
     private void chooseLetterDestination(String name) {
@@ -260,19 +274,24 @@ public final class MainActivity extends Activity {
         SparseIntArray confirmationKeys = new SparseIntArray();
         restart.setOnKeyListener((view, code, event) -> {
             if (code != KeyEvent.KEYCODE_BUTTON_A && code != KeyEvent.KEYCODE_BUTTON_1) return false;
-            int device = event.getDeviceId();
-            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && !event.isCanceled()) {
-                confirmationKeys.put(device, code);
-            } else if (event.getAction() == KeyEvent.ACTION_UP && confirmationKeys.get(device) == code) {
-                confirmationKeys.delete(device);
-                if (!event.isCanceled()) view.performClick();
-            }
+            clickOnControllerRelease(confirmationKeys, event, view);
             return true;
         });
         panel.addView(restart, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         setGameContent(panel);
         restart.setFocusableInTouchMode(true);
         restart.requestFocus();
+    }
+
+    private static void clickOnControllerRelease(SparseIntArray heldKeys, KeyEvent event, View target) {
+        int device = event.getDeviceId();
+        int code = event.getKeyCode();
+        if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0 && !event.isCanceled()) {
+            heldKeys.put(device, code);
+        } else if (event.getAction() == KeyEvent.ACTION_UP && heldKeys.get(device) == code) {
+            heldKeys.delete(device);
+            if (!event.isCanceled()) target.performClick();
+        }
     }
 
     private void fullscreen() {
@@ -368,7 +387,11 @@ public final class MainActivity extends Activity {
     }
 
     private void releaseGame() {
-        if (nameDialog != null) nameDialog.cancel();
+        if (nameDialog != null) {
+            nameDialog.setOnDismissListener(null);
+            nameDialog.dismiss();
+            nameDialog = null;
+        }
         if (controllers != null) {
             controllers.close();
             controllers = null;

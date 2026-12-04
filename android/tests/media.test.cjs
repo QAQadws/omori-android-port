@@ -19,6 +19,8 @@ const preloadFile = 'js/plugins/Aetherflow_PreloadEverything.js';
 const preloadScript = transform(preloadFile, fs.readFileSync(path.join(__dirname, '../..', preloadFile), 'utf8'));
 const yepCoreScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YEP_CoreEngine.js'), 'utf8');
 const battleScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/Omori Battle System.js'), 'utf8');
+const fixesScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/GTP_OmoriFixes.js'), 'utf8');
+const waitScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/SRD_WaitOptions.js'), 'utf8');
 
 function methods(source, begin, end) {
     return source.slice(source.indexOf(begin), source.indexOf(end, source.indexOf(begin)));
@@ -107,7 +109,7 @@ function game(audioGlobals = {}) {
         stop() { this._stopped = this.stopped = true; },
         resume() { this._stopped = this.stopped = false; }
     };
-    function Game_Interpreter() { this._branch = {}; this._indent = 0; }
+    function Game_Interpreter() { this._branch = {}; this._indent = 0; this._waitConditions = []; }
     const scheduled = [];
     const window = {};
     const context = vm.createContext({window, document, Graphics, SceneManager, Scene_OmoriTitleScreen, WebAudio, PIXI,
@@ -136,6 +138,11 @@ function game(audioGlobals = {}) {
             vm.runInContext(methods(managers, 'AudioManager.shouldUseHtml5Audio =', 'AudioManager.checkErrors ='), context);
             vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command261 ='), context);
             vm.runInContext(methods(battleScript, 'AudioManager._dangerBgs = null;', '//============================================================================='), context);
+            vm.runInContext(methods(fixesScript, 'AudioManager.areAllSECompleted =', '\t//#####'), context);
+            context.Game_Interpreter.prototype.pluginCommand = function () {};
+            context.PluginManager = {parameters: () => ({'SE Wait Buffer': '4'})};
+            vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command356 =', 'Game_Interpreter.prototype.pluginCommand ='), context);
+            vm.runInContext(waitScript, context);
         }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
         context.Yanfly = {Core: {}};
@@ -1054,6 +1061,65 @@ test('healing OMORI cancels a pending battle heartbeat and releases a playing on
     source.onended();
     assert.equal(playing.isPlaying(), false);
     assert.equal(AudioManager._dangerBgsBuffer, null);
+});
+
+test('the bathroom sequence and final duel hold their sound effect waits through a slow decode', () => {
+    const {AudioManager, Game_Interpreter, Graphics, requests, decoding, pcm} = audioEngine();
+    Graphics.frameCount = 0;
+    const map = mapEventList('Map018.json', 73, 2);
+    const event = new Game_Interpreter();
+    const finalBattle = new Game_Interpreter();
+    const troop = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data/Troops.json'), 'utf8'))[891].pages[8].list;
+
+    assert.equal(map[10].code, 250);
+    event._params = map[10].parameters;
+    event.command250();
+    assert.equal(requests[0].url, 'audio/se/SE_bathtub.ogg');
+    assert.equal(map[11].code, 356);
+    event._params = map[11].parameters;
+    event.command356();
+    assert.equal(troop[19].code, 356);
+    finalBattle._params = troop[19].parameters;
+    finalBattle.command356();
+
+    assert.equal(event.updateWaitMode(), true);
+    assert.equal(finalBattle.updateWaitMode(), true);
+    requests[0].respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(event.updateWaitMode(), true);
+    assert.equal(finalBattle.updateWaitMode(), true);
+    AudioManager._seBuffers[0].stop();
+    assert.equal(event.updateWaitMode(), false);
+    assert.equal(finalBattle.updateWaitMode(), false);
+});
+
+test('the final duet proceeds when a fading battle track releases its gain node between frames', () => {
+    const {AudioManager, Game_Interpreter, audio, requests, decoding, pcm} = audioEngine();
+    const file = 'data/Troops.json';
+    const source = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+    const list = JSON.parse(transform(file, source))[891].pages[8].list;
+    const interpreter = new Game_Interpreter();
+    audio.currentTime = 10;
+
+    for (const [channel, slot, name, fade, wait] of [
+        ['Bgm', '_bgmBuffer', 'boss_OMORI', 4, 12],
+        ['Bgs', '_bgsBuffer', 'credits_ambulance', 3, 16]
+    ]) {
+        AudioManager['play' + channel]({name, volume: 90, pitch: 100, pan: 0});
+        requests.at(-1).respond(200);
+        decoding.shift().done(pcm);
+        const buffer = AudioManager[slot];
+        buffer._gainNode = {gain: {value: 1, setValueAtTime() {}, linearRampToValueAtTime() {}}};
+        const node = buffer._sourceNode;
+        interpreter._params = list[fade].parameters;
+        interpreter['command' + list[fade].code]();
+        interpreter._params = list[wait].parameters;
+        interpreter.command356();
+        assert.equal(interpreter.updateWaitMode(), true);
+        node.onended();
+        assert.equal(AudioManager[slot], null);
+        assert.equal(interpreter.updateWaitMode(), false);
+    }
 });
 
 test('a faded ambience keeps a required preload while a discarded ME resumes the current music', () => {

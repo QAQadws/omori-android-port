@@ -42,19 +42,31 @@ test('both virtual keyboards accept Android IME names and keep the game confirma
     assert.ok(start >= 0 && end > start);
 
     let input = 'SUNNY';
-    let response;
     let confirmed;
-    const prompts = [];
+    let now = 600;
+    const requests = [];
+    const audio = [];
     const context = vm.createContext({
+        OmoriHost: {gameLanguage: () => 'sc', requestNameInput(id, value, limit) {
+            requests.push({id, value, limit});
+            return true;
+        }},
+        document: {hidden: false},
+        performance: {now: () => now},
+        SceneManager: {_scene: {}},
+        OmoriGamepad: {resetWindowInput() {}},
+        OmoriAndroidMedia: {setWindowActive(active) { audio.push(active); }},
         Window_Selectable: class { refresh() {} },
         LanguageManager: {_language: 'sc', getMessageData: () => ({text: 'omocat'})},
         SoundManager: {playOk() {}},
         Window_OmoriInputLetters: {hiraganaToKatakana: text => text},
         $gameSystem: {_badWords: ['blocked']},
         $gameVariables: {setValue(id, value) { confirmed = [id, value]; }},
-        _TDS_: {NameInput: {params: {nameVariableID: 18}}},
-        window: {prompt: (purpose, initial) => { prompts.push([purpose, initial]); return response; }}
+        _TDS_: {NameInput: {params: {nameVariableID: 18}}}
     });
+    context.window = context;
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../port/runtime.js'), 'utf8'), context);
+    const bridge = context.OmoriAndroid;
     vm.runInContext(source.slice(start, end) + '\nthis.keyboard = new VirtualKeyboard();', context);
     const keyboard = context.keyboard;
     keyboard._nameWindow = {
@@ -78,17 +90,34 @@ test('both virtual keyboards accept Android IME names and keep the game confirma
 
         keyboard.selected = command;
         const initial = input;
-        response = null;
+        const playtime = bridge.playtimeNow();
         keyboard.processOk();
+        const canceled = requests.shift();
+        assert.deepEqual([canceled.value, canceled.limit], [initial, 7]);
+        assert.equal(audio.at(-1), false);
+        now += 4000;
+        assert.equal(bridge.playtimeNow(), playtime);
+        bridge.finishPlayerName(canceled.id - 1, 'stale response');
         assert.equal(input, initial);
-        response = name;
+        assert.equal(audio.at(-1), false);
+        bridge.finishPlayerName(canceled.id, null);
+        assert.equal(input, initial);
+        assert.equal(audio.at(-1), true);
         keyboard.processOk();
+        const accepted = requests.shift();
+        assert.deepEqual([accepted.value, accepted.limit], [initial, 7]);
+        bridge.finishPlayerName(accepted.id, name);
         assert.equal(input, name);
-        assert.deepEqual(prompts.splice(0), Array(2).fill(['omori-name-input:7', initial]));
         assert.equal(confirmed, undefined);
         keyboard.selected = '{confirm}';
         keyboard.processOk();
         assert.deepEqual(confirmed, [18, name]);
         confirmed = undefined;
     }
+
+    assert.ok(bridge.editPlayerName(keyboard._nameWindow));
+    const abandoned = requests.shift();
+    context.SceneManager._scene = {};
+    bridge.finishPlayerName(abandoned.id, 'different scene');
+    assert.equal(input, 'Zoë');
 });

@@ -41,9 +41,13 @@ test('all packaged map transfers, external tilesets and bilingual atlas frames r
         }
     }
     for (const event of json('data/CommonEvents.json').filter(Boolean)) checkTransfers(event.list);
-    for (const troop of json('data/Troops.json').filter(Boolean)) {
+    const troops = json('data/Troops.json');
+    for (const troop of troops.filter(Boolean)) {
         for (const page of troop.pages) checkTransfers(page.list);
     }
+    const finale = troops[891].pages[8].list;
+    assert.match(finale[12].parameters[0], /^Wait for Condition !AudioManager\._bgmBuffer \|\| /);
+    assert.match(finale[16].parameters[0], /^Wait for Condition !AudioManager\._bgsBuffer \|\| /);
     for (const name of paths.filter(name => /^maps\/map\d+\.json$/i.test(name))) {
         const map = json(name);
         for (const item of map.tilesets) {
