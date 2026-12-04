@@ -1305,10 +1305,52 @@ function mapAssetPreloads(context, activeMap) {
             const scene = new context.Scene_Map();
             scene._transfer = target !== undefined;
             scene.onMapLoaded();
+            return scene;
         },
         restoreMap(mapId) { activeMap = mapId; }
     };
 }
+
+test('the Pizza Delivery transfer does not wait for the unreserved bike bell to decode', () => {
+    const {context, AudioManager, Game_Interpreter, Graphics, requests, decoding, pcm} = audioEngine();
+    const {loadMap} = mapAssetPreloads(context, 402);
+    const list = mapEventList('Map402.json', 1, 0);
+    const interpreter = new Game_Interpreter();
+    context.$gameParty = {inBattle: () => false};
+    context.$gameMessage = {isBusy: () => false};
+    context.Scene_Base = class { isReady() { return true; } }; // The destination map and its bitmaps have loaded.
+    vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command201 =', 'Game_Interpreter.prototype.command202 ='), context);
+    vm.runInContext(methods(scenes, 'Scene_Map.prototype.isReady =', 'Scene_Map.prototype.onMapLoaded ='), context);
+    vm.runInContext(methods(preloadScript, 'Aetherflow.Preload.Scene_Base_isReady =', 'Scene_Boot.loadSystemAudio ='), context);
+    let destination;
+    context.$gamePlayer.reserveTransfer = function (mapId) { destination = mapId; };
+
+    Graphics.frameCount = 0;
+    assert.equal(list[181].code, 250);
+    interpreter._params = list[181].parameters;
+    interpreter.command250();
+    const request = requests[0];
+    assert.equal(request.url, 'audio/se/se_bike_bell.ogg');
+
+    assert.equal(list[182].code, 201);
+    interpreter._params = list[182].parameters;
+    interpreter.command201();
+    assert.equal(destination, 405);
+    const scene = loadMap(destination);
+    scene._mapLoaded = true;
+    assert.equal(scene.isReady(), true);
+    const bell = AudioManager._cache.get(request.url);
+    assert.equal(bell.isReady(), false);
+    assert.equal(bell._autoPlay, true);
+
+    AudioManager.reserveSe('se_bike_bell');
+    assert.equal(scene.isReady(), false); // An explicit preload still gates scene startup.
+    request.respond(200);
+    decoding.shift().done(pcm);
+    assert.equal(scene.isReady(), true);
+    assert.equal(bell.isPlaying(), true);
+    assert.equal(requests.length, 1);
+});
 
 test('the Pyrefly Forest map preload reserves the already decoded candle effect without loading it again', () => {
     const {context, AudioManager, Game_Interpreter, Graphics, ResourceHandler, requests, decoding, pcm} = audioEngine();

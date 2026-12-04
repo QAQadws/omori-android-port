@@ -94,6 +94,17 @@
             return buffer instanceof WebAudio && !buffer.isReady();
         }
 
+        function hasReservation(cache, item) {
+            return item.reservationId || Object.values(cache._containers).some(keys => keys.includes(item.key));
+        }
+
+        AudioCache.prototype.isReady = function () {
+            // A queued effect may span a transfer. Only an explicit reservation
+            // makes that effect a prerequisite for the destination scene.
+            return Object.values(this._items).every(item => item.buffer.isReady() ||
+                (item.buffer._autoPlay && AudioManager._seBuffers.includes(item.buffer) && !hasReservation(this, item)));
+        };
+
         AudioManager.areAllSECompleted = function () {
             return this._seBuffers.every(buffer => !buffer.isPlaying() && !(isPending(buffer) && buffer._autoPlay));
         };
@@ -110,8 +121,7 @@
         function cancelPending(cache, buffer) {
             if (!isPending(buffer)) return;
             const item = Object.values(cache._items).find(entry => entry.buffer === buffer);
-            if (item && (item.reservationId || Object.values(cache._containers)
-                .some(keys => keys.includes(item.key)))) return;
+            if (item && hasReservation(cache, item)) return;
             if (item) cache.releaseItem(item.key);
             buffer._cancelLoad();
         }

@@ -593,6 +593,24 @@ test('a reloaded page consumes held Android inputs and keeps fresh edges from ea
     assert.deepEqual(await read(), [true, false, true, false]);
 });
 
+test('a fresh Android visibility shortcut works before the first resumed frame while a held snapshot stays silent', browserTestOptions, async t => {
+    const {evaluate} = await openFixture(t);
+    await evaluate(browserGamepad());
+    const shortcut = 1 << 11;
+    const report = (buttons, previous) => evaluate(`OmoriGamepad.updateNativePad(4,'Pad',${buttons},0,0,${previous})`);
+    const resume = () => evaluate("window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))");
+    const hidden = () => evaluate("Input.update(); document.querySelector('#omori-controls').classList.contains('is-collapsed')");
+    await hidden();
+    await resume();
+    await report(shortcut, shortcut);
+    assert.equal(await hidden(), false, 'a pre-existing hold reported by Android cannot toggle visibility');
+    await resume();
+    await report(shortcut, 0);
+    await report(0, shortcut);
+    assert.equal(await hidden(), true, 'a real press and release after focus returned must toggle');
+    assert.equal(await hidden(), true);
+});
+
 test('a fresh confirm survives a device handoff or reconnect between frames without retriggering an overlapping hold', browserTestOptions, async t => {
     const {evaluate, point, send} = await openFixture(t);
     await evaluate(browserGamepad());
@@ -810,6 +828,34 @@ test('moving View preserves the shoulder and tool positions after saving and rel
     assert.deepEqual(await Promise.all(fixed.map(point)), before);
     await tap(view);
     assert.deepEqual(await evaluate('presses'), [8], 'View still reports its gamepad index');
+});
+
+test('a viewport resize keeps the layout draft and ends the drag measured in the old viewport', browserTestOptions, async t => {
+    const {evaluate, point, tap, resize, send, reload} = await openFixture(t);
+    await resize(800, 400);
+    await tap('.layout-toggle');
+    await tap('.layout-move');
+    const touch = (type, position) => send('Input.dispatchTouchEvent', {
+        type,touchPoints:position ? [{id:1,x:position.x,y:position.y}] : []
+    });
+    const start = await point(face);
+    await touch('touchStart', start);
+    await touch('touchMove', {x:430,y:220});
+    await resize(640, 320);
+    const resized = await point(face);
+    // Android can resize a foreground WebView without cancelling its contacts.
+    await touch('touchMove', {x:431,y:220});
+    await touch('touchEnd');
+    assert.deepEqual(await point(face), resized, 'a one-pixel move in the old gesture cannot reposition the pad');
+    await touch('touchStart', resized);
+    await touch('touchMove', {x:resized.x-30,y:resized.y});
+    await touch('touchEnd');
+    const moved = await point(face);
+    near(moved.x, resized.x-30, 'fresh drag takes effect');
+    await tap('.layout-toggle');
+    await tap('.layout-done');
+    await reload();
+    assert.deepEqual(await point(face), moved, 'only the fresh drag was saved');
 });
 
 test('face buttons move as one diamond and both pad sizes persist independently', browserTestOptions, async t => {

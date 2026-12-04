@@ -348,7 +348,8 @@
             this._gamepadStates.length = pads.length;
             activePads = pads;
             const shortcut = visibilityButton();
-            const canToggle = focused && !resuming && (lastShortcut === undefined || lastShortcut === shortcut);
+            const canToggle = focused && (lastShortcut === undefined || lastShortcut === shortcut);
+            const firstAfterFocus = resuming;
             lastShortcut = shortcut;
             resuming = false;
             for (const i of shortcutHolds.keys()) {
@@ -369,7 +370,10 @@
                         this._updateGamepadState(pad);
                         continue;
                     }
-                    if (canToggle && (shortcutHolds.get(pad.index) !== pad.id || (pad.framePresses & (1 << shortcut)))) {
+                    // The first browser snapshot may be an old hold. Android
+                    // reports actual new presses separately, even before this frame.
+                    const fresh = pad.framePresses & (1 << shortcut);
+                    if (canToggle && (fresh || (!firstAfterFocus && shortcutHolds.get(pad.index) !== pad.id))) {
                         toggle = true;
                         this._lastGamepad = pad.index;
                     }

@@ -177,11 +177,21 @@
 
     const callEventMaps = new Map();
     const emptyCallEventMap = {events: []};
-    let callEventSource;
+    let callEventOwner = new WeakMap();
     const publishedMapIds = new WeakMap();
     let mapRequest;
 
+    function retireCallEvent(mapId, entry) {
+        callEventMaps.delete(mapId);
+        if (entry.map) return;
+        entry.retry.cancel();
+        if (entry.controller) entry.controller.abort();
+    }
+
     function cancelMapLoad(scene) {
+        for (const [id, entry] of callEventMaps) {
+            if (!entry.map && entry.scene === scene) retireCallEvent(id, entry);
+        }
         if (!mapRequest || mapRequest.scene !== scene) return;
         const {retry, controller} = mapRequest;
         mapRequest = undefined;
@@ -197,13 +207,12 @@
         if (!entry) {
             const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
             if (mapId <= 0 || !host.exists(key)) return emptyCallEventMap;
-            entry = {map: null, failed: false};
+            entry = {map: null, failed: false, scene: SceneManager._scene};
             const retry = ResourceHandler.createLoader(key, read, () => {
                 // The interpreter polls the read from its own update. Unwind that update
                 // before restoring its old globals, just as for a synchronous event error.
                 if (window.OmoriPersistence && OmoriPersistence.isLoadingSaveScene(SceneManager._scene)) {
-                    callEventMaps.delete(mapId);
-                    retry.cancel();
+                    retireCallEvent(mapId, entry);
                     throw entry.error;
                 }
             });
@@ -212,22 +221,29 @@
             read();
 
             async function read() {
+                if (callEventMaps.get(mapId) !== entry) return;
+                const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                entry.controller = controller;
                 try {
-                    const text = await readAsset(key);
+                    const text = await readAsset(key, controller && controller.signal);
                     if (callEventMaps.get(mapId) !== entry) return;
                     const map = JSON.parse(text);
                     if (!map || !Array.isArray(map.events)) throw new Error('Invalid event map: ' + key);
                     entry.map = {events: map.events};
+                    entry.scene = null;
                 } catch (error) {
                     if (callEventMaps.get(mapId) !== entry) return;
                     console.error(error);
                     entry.error = error;
                     entry.failed = true;
+                } finally {
+                    entry.controller = null;
                 }
             }
         }
         // Let the waiting command schedule a retry. A read that failed after
         // leaving the scene must not pause the destination with its error.
+        if (!entry.map) entry.scene = SceneManager._scene;
         if (entry.failed) {
             entry.failed = false;
             entry.retry();
@@ -339,13 +355,12 @@
         DataManager.loadMapData = function (mapId) {
             if (mapRequest) cancelMapLoad(mapRequest.scene);
             const scene = SceneManager._scene;
-            if (mapId !== callEventSource) {
-                // A transfer drops the old map's parallel event readers. A menu round trip keeps them cached.
-                for (const entry of callEventMaps.values()) {
-                    if (!entry.map) entry.retry.cancel();
-                }
-                callEventMaps.clear();
-                callEventSource = mapId;
+            const owner = window.$gameMap || this;
+            if (callEventOwner.get(owner) !== mapId) {
+                // Continue can restore an entirely different set of interpreters on the same map.
+                // A menu round trip keeps the original Game_Map and its cached event pages.
+                for (const [id, entry] of callEventMaps) retireCallEvent(id, entry);
+                callEventOwner = new WeakMap([[owner, mapId]]);
             }
             this.unloadTiledMapData();
             this._mapLoader = false;

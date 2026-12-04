@@ -500,8 +500,16 @@
                 if (!event.repeat) close(false, event.keyCode);
             }
         }, true);
-        if (window.ResizeObserver) new ResizeObserver(refresh).observe(safe);
-        else window.addEventListener('resize', refresh);
+        let viewport = safe.getBoundingClientRect();
+        function refreshViewport() {
+            const next = safe.getBoundingClientRect();
+            if (next.width !== viewport.width || next.height !== viewport.height ||
+                next.left !== viewport.left || next.top !== viewport.top) releasePointers();
+            viewport = next;
+            refresh();
+        }
+        if (window.ResizeObserver) new ResizeObserver(refreshViewport).observe(safe);
+        else window.addEventListener('resize', refreshViewport);
         refresh();
         return {isEditing: () => editing, cancel: () => close(false), refresh, releasePointers};
     }

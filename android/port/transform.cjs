@@ -444,7 +444,9 @@ ${createMask.replace(/^/gm, '    ')}
         source = source.slice(0, begin) + boot + '\n    OmoriPersistence.resumeHangmanCheckpoint(this);' + source.slice(end);
         const save = source.indexOf('Scene_OmoriFile.prototype.saveGame = function() {');
         if (save < 0) throw new Error('Android port could not locate the save scene');
-        return source.slice(0, save) + replaceRequired(source.slice(save), 'SoundManager.playBuzzer();',
+        let menu = replaceRequired(source.slice(save), '    $gameSystem.onBeforeSave();', '');
+        menu = replaceRequired(menu, 'DataManager.saveGame(saveFileid)', 'OmoriPersistence.saveSlot(saveFileid)');
+        return source.slice(0, save) + replaceRequired(menu, 'SoundManager.playBuzzer();',
             'this._waitingWindow.clear();\n    SoundManager.playBuzzer();');
     }
     if (relativePath === 'js/plugins/Omori BlackLetterMenu.js') {

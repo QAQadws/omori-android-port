@@ -42,6 +42,26 @@
         manager.save = optionalWrite(manager.save);
     }
 
+    function saveSlot(id) {
+        const system = $gameSystem;
+        const previousSystem = Object.getOwnPropertyDescriptors(system);
+        const previousAccumulator = Playtime_Manager.accumulator;
+        try {
+            system.onBeforeSave();
+            if (DataManager.saveGame(id)) return true;
+        } catch (error) {
+            console.warn('Could not write save slot ' + id, error);
+        }
+        // The normal save hook updates the clock baseline and save counters
+        // before serialization. A retry must still include all elapsed time.
+        for (const key of Object.keys(system)) {
+            if (!Object.prototype.hasOwnProperty.call(previousSystem, key)) delete system[key];
+        }
+        Object.defineProperties(system, previousSystem);
+        Playtime_Manager.accumulator = previousAccumulator;
+        return false;
+    }
+
     function saveHangmanCheckpoint(scene) {
         // startCrash is polled every frame. After a write failure require an
         // explicit retry, keeping the live party and the original map intact.
@@ -53,28 +73,11 @@
             if (!Input.isTriggered('ok')) return false;
         }
         const previous = $gameSwitches.value(45);
-        const system = $gameSystem;
-        const previousSystem = Object.getOwnPropertyDescriptors(system);
-        const previousAccumulator = Playtime_Manager.accumulator;
-        let saved = false;
-        try {
-            $gameSwitches.setValue(45, true);
-            system.onBeforeSave();
-            saved = DataManager.saveGame(44);
-        } catch (error) {
-            console.warn('Could not write the Hangman checkpoint', error);
-        }
-        if (saved) {
+        $gameSwitches.setValue(45, true);
+        if (saveSlot(44)) {
             if (scene._checkpointHelp) scene._checkpointHelp.hide();
             return true;
         }
-        // The normal save hook updates the clock baseline and save counters
-        // before serialization. A retry must still include all elapsed time.
-        for (const key of Object.keys(system)) {
-            if (!Object.prototype.hasOwnProperty.call(previousSystem, key)) delete system[key];
-        }
-        Object.defineProperties(system, previousSystem);
-        Playtime_Manager.accumulator = previousAccumulator;
         $gameSwitches.setValue(45, previous);
         SoundManager.playBuzzer();
         if (!scene._checkpointHelp) {
@@ -720,7 +723,7 @@
     }
 
     window.OmoriPersistence = {
-        install, installCutscenes, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, failSaveMapAudio,
+        install, installCutscenes, saveSlot, saveHangmanCheckpoint, resumeHangmanCheckpoint, failSaveMap, failSaveMapAudio,
         tagSaveContents, savePreview, trackEventRead, isLoadingSaveScene: scene => !!activeSaveMap(scene),
         pendingEventFile, stageEventFile
     };

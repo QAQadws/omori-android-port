@@ -443,6 +443,67 @@ test('a second map starts its own CallEvent load and retires the source map retr
     assert.equal(attempts, 2);
 });
 
+test('Continue starts a fresh CallEvent read when a different save resumes on the same map', async () => {
+    const target = '/data/Map108.json';
+    const pending = [];
+    const {ctx, errors} = game({
+        host: {exists: key => /^data\/Map\d+\.json$/.test(key)},
+        fetch: (url, options) => {
+            if (url !== target) return Promise.resolve({ok: true, text: () => source(url.slice(1))});
+            return new Promise(resolve => pending.push({resolve, signal: options && options.signal}));
+        }
+    });
+    ctx.AbortController = AbortController;
+    ctx.$gameMap = {mapId: () => 109};
+    ctx.SceneManager._scene = {};
+    await ctx.DataManager.loadMapData(109);
+    assert.ok(ctx.$dataMap.events[2].pages[1].list.some(command =>
+        command.code === 356 && command.parameters[0] === 'CallEvent 2, Page 2, Map 108'));
+    assert.equal(ctx.OmoriAndroid.callEventMap(108), null);
+
+    ctx.$gameMap = {mapId: () => 109}; // DataManager.extractSaveContents installs another Game_Map.
+    ctx.SceneManager._scene = {};
+    await ctx.DataManager.loadMapData(109);
+    assert.equal(ctx.OmoriAndroid.callEventMap(108), null);
+    assert.equal(pending.length, 2);
+    assert.equal(pending[0].signal.aborted, true);
+    pending[0].resolve({ok: false, status: 503}); // An old WebView may still deliver this.
+    pending[1].resolve({ok: true, text: () => source(target.slice(1))});
+    await tick();
+    assert.equal(ctx.OmoriAndroid.callEventMap(108).events[2].pages.length > 1, true);
+    assert.deepEqual(errors, []);
+});
+
+test('discarding a save scene retires its CallEvent retry even after the primary map has loaded', async () => {
+    let count = 0, retryRead, cancelled = false;
+    const target = 'data/Map108.json';
+    const {ctx} = game({
+        host: {exists: key => /^data\/Map\d+\.json$/.test(key)},
+        fetch: async url => {
+            if (url === '/' + target && ++count === 1) return {ok: false, status: 503};
+            return {ok: true, text: () => source(url.slice(1))};
+        }
+    });
+    ctx.ResourceHandler.createLoader = (key, read) => {
+        const retry = () => { if (key === target) retryRead = read; };
+        retry.cancel = () => { if (key === target) cancelled = true; };
+        return retry;
+    };
+    ctx.SceneManager._scene = {};
+    await ctx.DataManager.loadMapData(109);
+    assert.equal(ctx.OmoriAndroid.callEventMap(108), null);
+    await tick();
+    ctx.OmoriAndroid.callEventMap(108);
+    assert.equal(typeof retryRead, 'function');
+    ctx.OmoriAndroid.cancelMapLoad(ctx.SceneManager._scene);
+    assert.equal(cancelled, true);
+    await retryRead(); // A callback already dispatched must also stay inert.
+    assert.equal(count, 1);
+    assert.equal(ctx.OmoriAndroid.callEventMap(108), null);
+    await tick();
+    assert.equal(count, 2);
+});
+
 test('MV transfers and reopening a saved map run the original onLoad aliases and Tiled readiness check', async () => {
     const requested = [];
     const {ctx} = game({fetch: async url => {
@@ -730,7 +791,16 @@ test('the original save UI accepts input again after either slot or title-flag w
     ctx.Scene_OmoriFile = class {};
     ctx.StorageManager.localFileDirectoryPath = () => '/save/';
     ctx.StorageManager.cleanBackup = noop;
-    ctx.$gameSystem = {onBeforeSave: noop};
+    vm.runInContext(source('js/rpg_objects.js'), ctx);
+    vm.runInContext(source('android/port/persistence.js'), ctx);
+    ctx.console.warn = noop;
+    ctx.Playtime_Manager = {accumulator: 10};
+    ctx.$dataSystem = {versionId: 8};
+    ctx.Graphics.frameCount = 170;
+    ctx.AudioManager.saveBgm = () => ({name: 'room_lively'});
+    ctx.AudioManager.saveBgs = () => ({name: ''});
+    ctx.$gameSystem = new ctx.Game_System();
+    const before = {...ctx.$gameSystem};
     ctx.$gameSwitches = {value: () => false};
     let buzzes = 0;
     ctx.SoundManager = {playSave: noop, playBuzzer: () => buzzes++};
@@ -750,10 +820,24 @@ test('the original save UI accepts input again after either slot or title-flag w
     assert.equal(scene._waitingWindow.visible, false);
     assert.equal(scene._canSelect, true);
     assert.equal(buzzes, 1);
+    assert.deepEqual({...ctx.$gameSystem}, before);
+
+    // An exception in the stock prepare hook must return to the slot picker too.
+    const saveBgm = ctx.AudioManager.saveBgm;
+    ctx.AudioManager.saveBgm = () => { throw Error('audio unavailable'); };
+    scene._canSelect = false;
+    scene.saveGame();
+    assert.equal(scene._waitingWindow.visible, false);
+    assert.equal(scene._canSelect, true);
+    assert.equal(buzzes, 2);
+    assert.deepEqual({...ctx.$gameSystem}, before);
+    ctx.AudioManager.saveBgm = saveBgm;
 
     scene._canSelect = false;
     ctx.DataManager.saveGame = () => true;
     scene.saveGame();
+    assert.equal(ctx.$gameSystem._saveCount, before._saveCount + 1);
+    assert.equal(ctx.$gameSystem._framesOnSave, 170);
     assert.equal(scene._waitingWindow.visible, true);
     await tick();
     assert.equal(scene._waitingWindow.visible, false);
