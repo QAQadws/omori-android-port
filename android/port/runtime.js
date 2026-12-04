@@ -19,7 +19,10 @@
 
     function playtimeNow() {
         const now = performance.now();
-        if (windowActive && rendererReady && !nameInput && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
+        const media = window.OmoriAndroidMedia;
+        const recovering = media && media.isRecovering && media.isRecovering();
+        if (windowActive && rendererReady && !nameInput && !document.hidden &&
+                !SceneManager._stopped && !isEditingLayout() && !recovering) {
             if (foregroundSince === null) foregroundSince = now;
             return foregroundTime + now - foregroundSince;
         }
@@ -501,6 +504,13 @@
         const updateMain = SceneManager.updateMain;
         let editingLayout = false;
         SceneManager.updateMain = function () {
+            // Leaving a map captures the menu background from the current surface. Pixi
+            // returns an empty canvas if GL is lost, even before the DOM notifies us.
+            if (!rendererReady) return;
+            if (this._nextScene || this._exiting) {
+                const gl = Graphics._renderer && Graphics._renderer.gl;
+                if (gl && gl.isContextLost()) return;
+            }
             const editing = isEditingLayout();
             if (editing !== editingLayout) {
                 editingLayout = editing;

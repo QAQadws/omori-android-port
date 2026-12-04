@@ -106,6 +106,7 @@ function game(audioGlobals = {}) {
     const SceneManager = {
         goto(sceneType) { this._nextScene = new sceneType(); },
         changeScene() { this._scene = this._nextScene || scene(); this._nextScene = null; },
+        updateScene(update) { if (this.isFocus()) update(); },
         stop() { this._stopped = this.stopped = true; },
         resume() { this._stopped = this.stopped = false; }
     };
@@ -362,8 +363,9 @@ test('leaving a scene cancels the retry of its required movie, even before a spr
     assert.equal(player.isReady(), true);
 });
 
-function mapEventList(mapName, eventId, page) {
-    const map = JSON.parse(fs.readFileSync(path.join(__dirname, '../../data', mapName), 'utf8'));
+function mapEventList(mapName, eventId, page, staged = true) {
+    const source = fs.readFileSync(path.join(__dirname, '../../data', mapName), 'utf8');
+    const map = JSON.parse(staged ? transform('data/' + mapName, source) : source);
     return map.events[eventId].pages[page].list;
 }
 
@@ -387,30 +389,41 @@ function spriteMovieEvent(mapName, eventId, page, {start = 4, end = 13} = {}) {
     function tick(count = 1, current = interpreter) {
         for (let frame = 0; frame < count; frame++) {
             Graphics.frameCount++;
-            if (!SceneManager.stopped && current._index <= end) current.update();
+            if (!SceneManager.stopped && current._index <= end) SceneManager.updateScene(() => current.update());
         }
     }
     return {...fixture, interpreter, tick, tints};
 }
 
-test('the Map005 White Space event keeps its full fade and waits after delayed playback starts', () => {
-    const {interpreter, player, tick, tints} = spriteMovieEvent('Map005.json', 128, 0);
-    tick(1);
-    const texture = player.loadVideo('whitespace_something.webm');
-    const {source} = texture.baseTexture;
-    texture.baseTexture._onCanPlay();
-    tick(150); // The movie is ready but the platform's play request has not advanced a frame.
-    assert.equal(source.plays, 1);
-    assert.equal(interpreter._index, 9);
-    assert.deepEqual(tints, []);
-    source.currentTime = 1 / 30;
-    tick(1);
-    assert.deepEqual(tints, [1]);
-    tick(39);
-    assert.equal(player.getVideoById(1).texture, texture);
-    tick(60);
-    assert.equal(player.getVideoById(1), undefined);
-    assert.deepEqual(tints, [1, 30, 1]);
+test('both White Space doors play the original cue with their first video frame and preserve the full fade', () => {
+    for (const [map, eventId, page] of [['Map005.json', 128, 0], ['Map088.json', 6, 5]]) {
+        for (const delay of [0, 150]) {
+            const {interpreter, player, tick, tints, context} = spriteMovieEvent(map, eventId, page);
+            const cue = mapEventList(map, eventId, page, false)[6].parameters[0];
+            const sounds = [];
+            context.AudioManager.playSe = effect => sounds.push(effect);
+            tick(21);
+            const texture = player.loadVideo('whitespace_something.webm');
+            const {source} = texture.baseTexture;
+            texture.baseTexture._onCanPlay();
+            tick(delay); // The platform has requested playback but has yet to advance a frame.
+            assert.deepEqual(sounds, []);
+            assert.equal(source.plays, 1);
+            assert.equal(interpreter._index, 8);
+            assert.deepEqual(tints, []);
+
+            source.currentTime = 1 / 30;
+            tick(1);
+            assert.deepEqual(sounds, [cue]);
+            assert.deepEqual(tints, [1]);
+            tick(39);
+            assert.equal(player.getVideoById(1).texture, texture);
+            tick(60);
+            assert.equal(player.getVideoById(1), undefined);
+            assert.deepEqual(tints, [1, 30, 1]);
+            assert.deepEqual(sounds, [cue]);
+        }
+    }
 });
 
 test('the Map088 White Space event keeps waiting through failure and resumes its movie after restore', () => {
@@ -429,18 +442,20 @@ test('the Map088 White Space event keeps waiting through failure and resumes its
     assert.equal(ResourceHandler.exists(), true);
     assert.equal(Graphics.loadingError, 'movies/whitespace_something.webm');
     assert.equal(SceneManager.stopped, true);
-    assert.equal(interpreter._index, 9);
+    assert.equal(interpreter._index, 8);
     assert.deepEqual(tints, []);
 
     ResourceHandler.retry();
     source.emit('canplay');
     tick(1);
-    assert.equal(interpreter._index, 9);
+    assert.equal(interpreter._index, 8);
     assert.equal(source.plays, 1);
 
     const restored = Object.assign(new Game_Interpreter(), JSON.parse(JSON.stringify(interpreter)));
     // Android versions through .16 saved this wait with a dedicated string.
     restored._waitMode = 'omoriWhiteSpaceMovieStart';
+    restored._list = mapEventList('Map088.json', 6, 5, false);
+    restored._index = 9; // In the old sequence the cue has already played.
     delete restored._omoriMovie;
     SceneManager.changeScene();
     SceneManager._scene.startFadeIn = () => {};
@@ -484,6 +499,93 @@ test('the Black Space Stump cutscene ignores the absent loop target and keeps al
         assert.equal(player.getVideoById(1), undefined);
         assert.deepEqual(tints, [1, 30]);
     }
+});
+
+test('saved playtime excludes automatic movie retries even when recovery finishes in the background', () => {
+    const {context, player, scheduled} = game();
+    let now = 100, wall = 1700000000000;
+    context.performance = {now: () => now};
+    context.Date = {now: () => wall};
+    context.window.OmoriHost = {gameLanguage: () => 'sc'};
+    context.OmoriAndroidMedia = context.window.OmoriAndroidMedia;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../port/runtime.js'), 'utf8'), context);
+    context.OmoriAndroid = context.window.OmoriAndroid;
+    context.Game_System = class {initialize() {} onBeforeSave() {}};
+    const fixes = transform('js/plugins/GTP_OmoriFixes.js', fixesScript);
+    const end = fixes.indexOf('\n\t}', fixes.indexOf('playtime() {', fixes.indexOf('Playtime_Manager = class {')));
+    vm.runInContext(fixes.slice(fixes.indexOf('Playtime_Manager = class {'), end + 3), context);
+    const system = new context.Game_System();
+    system.initialize();
+    context.Playtime_Manager.clear();
+    const base = player.newVideo('whitespace_something.webm', 1).texture.baseTexture;
+    base._onCanPlay();
+    player.playVideoById(1);
+
+    now += 1000;
+    base.source.emit('error');
+    now += 3000;
+    wall -= 3600000;
+    scheduled.shift()();
+    base.source.emit('canplay');
+    now += 500;
+    base.source.emit('error');
+    now += 2500;
+    context.OmoriAndroid.setWindowActive(false);
+    scheduled.shift()();
+    base.source.emit('canplay');
+    now += 30000;
+    context.OmoriAndroid.setWindowActive(true);
+    now += 500;
+    system.onBeforeSave();
+    assert.equal(system._playtime, 2000);
+});
+
+test('the Neighbors Room door keeps its movie, effect and event in step through a mid-play retry', () => {
+    const {interpreter, player, tick, tints, scheduled, SceneManager, audio, media, context} =
+        spriteMovieEvent('Map088.json', 6, 5);
+    const sounds = [];
+    context.AudioManager.playSe = effect => sounds.push(effect.name);
+    tick(21);
+    const base = player.getVideoById(1).texture.baseTexture;
+    const {source} = base;
+    base._onCanPlay();
+    source.currentTime = 1 / 30;
+    tick(26);
+    assert.deepEqual(sounds, ['SE_something_disappears']);
+    assert.equal(interpreter._waitCount, 9);
+    tick(3);
+    source.currentTime = 0.5;
+    const remaining = interpreter._waitCount;
+    const command = interpreter._index;
+
+    source.emit('error');
+    assert.equal(source.paused, true);
+    assert.equal(scheduled.length, 1);
+    assert.equal(SceneManager.stopped, undefined); // Backoff is already holding playback before MV Retry.
+    tick(30);
+    assert.equal(interpreter._index, command);
+    assert.equal(interpreter._waitCount, remaining);
+    assert.equal(audio.state, 'suspended');
+
+    media.setWindowActive(false);
+    scheduled.shift()();
+    source.emit('canplay');
+    assert.equal(source.currentTime, 0.5);
+    assert.equal(source.paused, true);
+    assert.equal(audio.state, 'suspended');
+    tick(45);
+    assert.equal(interpreter._waitCount, remaining);
+
+    media.setWindowActive(true);
+    assert.equal(source.paused, false);
+    assert.equal(source.plays, 2);
+    assert.equal(audio.state, 'running');
+    tick(remaining);
+    assert.equal(player.getVideoById(1).texture.baseTexture, base);
+    tick(31);
+    assert.equal(player.getVideoById(1), undefined);
+    assert.deepEqual(sounds, ['SE_something_disappears']);
+    assert.deepEqual(tints, [1, 30, 1]);
 });
 
 test('restoring the intro while a loop is starting restarts the same clip before its scripted wait', () => {
@@ -680,7 +782,7 @@ test('replacing a sprite ID and changing scenes unload old movies while keeping 
 });
 
 test('abandoning an unfinished loaded map retires its movies even after detaching the scene', () => {
-    const {media, Graphics, player, SceneManager, scheduled, tick} =
+    const {media, Graphics, player, SceneManager, scheduled, tick, audio} =
         spriteMovieEvent('Map306.json', 2, 1, {start: 150, end: 153});
     const shared = player.loadVideo('Good End Credits Draft 5.webm');
     SceneManager.changeScene();
@@ -691,11 +793,13 @@ test('abandoning an unfinished loaded map retires its movies even after detachin
     const sprite = player.getVideoById(1);
     const source = sprite.texture.baseTexture.source;
     assert.equal(source.paused, false);
-    source.emit('error');
-    assert.equal(scheduled.length, 1);
     Graphics.playVideo('movies/final_duet.webm');
     Graphics._onVideoLoad();
     assert.equal(Graphics._video.paused, false);
+    source.emit('error');
+    assert.equal(scheduled.length, 1);
+    assert.equal(audio.state, 'suspended');
+    assert.equal(Graphics._video.paused, true);
 
     SceneManager._scene = null; // Save rollback bypasses the partially initialized scene's terminate hook.
     media.discardScene(failed);
@@ -707,6 +811,7 @@ test('abandoning an unfinished loaded map retires its movies even after detachin
     assert.equal(Graphics._video.src, undefined);
     assert.equal(Graphics._video.paused, true);
     assert.equal(Graphics.isVideoPlaying(), false);
+    assert.equal(audio.state, 'running');
     assert.equal(player.loadVideo('Good End Credits Draft 5.webm'), shared);
 });
 

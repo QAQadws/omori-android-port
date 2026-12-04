@@ -39,7 +39,7 @@ function game(options = {}) {
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {
-            catchException: error => errors.push(error), initGraphics: noop, updateMain: noop,
+            catchException: error => errors.push(error), initGraphics: noop, updateMain: options.updateMain || noop,
             stop() {this._stopped = true;}, resume() {this._stopped = false;}
         }, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
@@ -144,6 +144,53 @@ test('a lost WebGL surface pauses playtime and clears input without waking a bac
     assert.equal(mediaActivity.at(-1), true);
     now = 5900;
     assert.equal(ctx.OmoriAndroid.playtimeNow(), 1800);
+});
+
+test('a queued map-to-menu transition only takes its background snapshot on a live WebGL surface', () => {
+    const updateMain = source('js/plugins/GTP_OmoriFixes.js').match(/static updateMain\(\) \{([\s\S]*?)\r?\n\t\t\}/)[1];
+    const {ctx} = game({updateMain: Function(updateMain)});
+    const hooks = new Map(), snapshots = [];
+    let lost = false;
+    ctx.Graphics._renderer = {
+        gl: {isContextLost: () => lost}, view: {addEventListener: (name, fn) => hooks.set(name, fn)}
+    };
+    ctx.OmoriGamepad.suppressHeldKeys = noop;
+    ctx.SceneManager.initGraphics();
+    ctx.Scene_Base = class {terminate() {} detachReservation() {} attachReservation() {}};
+    ctx.Scene_Map = class extends ctx.Scene_Base {removeChild() {}};
+    ctx.Scene_Battle = class {};
+    ctx.Scene_Menu = class extends ctx.Scene_Base {create() {}};
+    ctx.$gameScreen = {clearZoom: noop};
+    for (const [file, method] of [['js/rpg_managers.js', 'SceneManager.changeScene'],
+        ['js/rpg_scenes.js', 'Scene_Map.prototype.terminate']]) {
+        const code = source(file);
+        const start = code.indexOf(method + ' = function() {');
+        vm.runInContext(code.slice(start, code.indexOf('\n};', start) + 3), ctx);
+    }
+    const manager = ctx.SceneManager;
+    const map = manager._scene = new ctx.Scene_Map();
+    Object.assign(map, {_spriteset: {update: noop}, _mapNameWindow: {hide: noop}});
+    const menu = manager._nextScene = new ctx.Scene_Menu();
+    Object.assign(manager, {updateOverlayFix: noop, updateInputData: noop, updateScene: noop,
+        updateWebAudio: noop, updateVideos: noop, onSceneCreate: noop,
+        isCurrentSceneBusy: () => false, isSceneChanging: () => !!manager._nextScene,
+        isNextScene: type => manager._nextScene instanceof type,
+        snapForBackground: () => snapshots.push(lost ? 'lost' : 'ready')});
+
+    // The driver reports a lost context immediately. Its DOM event is queued separately.
+    lost = true;
+    manager.updateMain();
+    assert.equal(manager._scene, map);
+    assert.deepEqual(snapshots, []);
+    hooks.get('webglcontextlost')();
+    manager.updateMain();
+    assert.equal(manager._nextScene, menu);
+    assert.deepEqual(snapshots, []);
+    lost = false;
+    hooks.get('webglcontextrestored')();
+    manager.updateMain();
+    assert.equal(manager._scene, menu);
+    assert.deepEqual(snapshots, ['ready']);
 });
 
 test('restoring defaults preserves settings if the atomic replacement fails', () => {

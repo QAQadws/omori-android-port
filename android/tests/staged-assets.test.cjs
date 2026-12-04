@@ -48,6 +48,11 @@ test('all packaged map transfers, external tilesets and bilingual atlas frames r
     const finale = troops[891].pages[8].list;
     assert.match(finale[12].parameters[0], /^Wait for Condition !AudioManager\._bgmBuffer \|\| /);
     assert.match(finale[16].parameters[0], /^Wait for Condition !AudioManager\._bgsBuffer \|\| /);
+    for (const [name, event, page] of [['Map005.json', 128, 0], ['Map088.json', 6, 5]]) {
+        const list = json('data/' + name).events[event].pages[page].list;
+        assert.deepEqual(list.slice(6, 10).map(command => command.code), [355, 655, 250, 223]);
+        assert.deepEqual(list[8].parameters[0], {name: 'SE_something_disappears', volume: 100, pitch: 100, pan: 0});
+    }
     for (const name of paths.filter(name => /^maps\/map\d+\.json$/i.test(name))) {
         const map = json(name);
         for (const item of map.tilesets) {

@@ -305,15 +305,19 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.StorageManager.remove = () => { throw Error('read-only save directory'); };
     ctx.OmoriHost.renameSave = () => false;
     const replayed = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+    const resumedParty = ctx.$gameParty;
     replayed.start();
     ctx.SceneManager.updateScene();
     ctx.Graphics.render(replayed);
-    assert.equal(target, ctx.Scene_OmoriTitleScreen);
-    assert.equal(ctx.SceneManager._scene, null);
-    assert.equal(ctx.$gameParty, liveParty);
+    // Unlink and rename both failed, but this checkpoint is already playable.
+    assert.equal(target, ctx.Scene_Map);
+    assert.equal(ctx.SceneManager._scene, replayed);
+    assert.notEqual(resumedParty, liveParty);
+    assert.equal(ctx.$gameParty, resumedParty);
+    assert.equal(ctx.OmoriPersistence.isLoadingSaveScene(replayed), false);
     assert.equal(ctx.StorageManager.load(44), saved);
 
-    // A later successful manual save supersedes this legacy checkpoint even when dated earlier.
+    // A later manual save supersedes the retained copy even when the device clock went back.
     read('$gameVariables.setValue(16, 7);');
     const latest = read('JsonEx.stringify(OmoriPersistence.tagSaveContents(1, DataManager.makeSaveContents()))');
     set(1, latest);

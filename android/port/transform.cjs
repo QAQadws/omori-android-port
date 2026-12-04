@@ -248,6 +248,20 @@ exports.transform = function transform(relativePath, source) {
     }
     if (relativePath === 'data/Skills.json') return adaptReleaseEnergySkills(source);
     source = adaptGameLanguage(relativePath, source);
+    if (relativePath === 'data/Map005.json' || relativePath === 'data/Map088.json') {
+        const map = JSON.parse(source);
+        const [event, page] = relativePath === 'data/Map005.json' ? [128, 0] : [6, 5];
+        const list = map.events[event].pages[page].list;
+        const [sound, create, play] = list.slice(6, 9);
+        if (sound.code !== 250 || sound.parameters[0].name !== 'SE_something_disappears' ||
+                create.code !== 355 || create.parameters[0] !== "ysp.VideoPlayer.newVideo('whitespace_something.webm', 1)" ||
+                play.code !== 655 || play.parameters[0] !== 'ysp.VideoPlayer.playVideoById(1)') {
+            throw new Error('Android port could not locate the White Space door cue in ' + relativePath);
+        }
+        // Run the original cue after the movie's first-frame wait, just before the tint.
+        list.splice(6, 3, create, play, sound);
+        return JSON.stringify(map);
+    }
     if (relativePath === 'data/Troops.json') {
         // Battle events can still be waiting when a faded audio source is retired.
         for (const slot of ['_bgmBuffer', '_bgsBuffer']) {

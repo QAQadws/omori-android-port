@@ -9,6 +9,7 @@
     let audioContext;
     let audioPaused;
     const requestedVideos = new WeakSet();
+    const recoveringVideos = new Set();
     const loadsByName = new Map();
     const loadsBySource = new WeakMap();
     const spriteScenes = new WeakMap();
@@ -16,7 +17,8 @@
     let fullscreen;
 
     function isWindowActive() { return windowActive && !document.hidden; }
-    function isPaused() { return !isWindowActive() || editing || SceneManager._stopped; }
+    function isRecovering() { return recoveringVideos.size > 0; }
+    function isPaused() { return !isWindowActive() || editing || SceneManager._stopped || isRecovering(); }
 
     function syncAudio() {
         const context = WebAudio._context;
@@ -220,6 +222,17 @@
         syncVideos();
     }
 
+    function syncRecoveryBoundary() {
+        if (window.OmoriAndroid) window.OmoriAndroid.playtimeNow();
+        sync();
+    }
+
+    function finishRecovery(source) {
+        if (!recoveringVideos.delete(source)) return false;
+        if (!isRecovering()) syncRecoveryBoundary();
+        return true;
+    }
+
     function setWindowActive(active) {
         windowActive = active;
         if (installed) sync();
@@ -258,6 +271,11 @@
             load.blocked = true;
             if (!source.paused) source.pause();
             onError();
+            if (requestedVideos.has(source)) {
+                const recovering = isRecovering();
+                recoveringVideos.add(source);
+                if (!recovering) syncRecoveryBoundary();
+            }
             if (required) retry();
         }
 
@@ -279,6 +297,7 @@
             listening = false;
             loadsBySource.delete(source);
             retry.cancel();
+            finishRecovery(source);
         }
         return load;
     }
@@ -302,7 +321,7 @@
         function ready() {
             if (!load.ready()) return;
             if (!base.hasLoaded) base._onCanPlay();
-            if (source.paused && requestedVideos.has(source)) play(source);
+            if (!finishRecovery(source) && source.paused && requestedVideos.has(source)) play(source);
         }
 
         function dispose() {
@@ -520,7 +539,6 @@
         if (!fullscreen) return;
         const {src, load} = fullscreen;
         fullscreen = null;
-        load.dispose();
         const source = graphics._video;
         requestedVideos.delete(source);
         source.pause();
@@ -529,6 +547,7 @@
         source.load();
         graphics._videoLoading = false;
         graphics._updateVisibility(false);
+        load.dispose();
         // The final battle can preload the fullscreen movie through YSP as well.
         if (src.startsWith('movies/')) ysp.VideoPlayer.releaseVideo(src.slice('movies/'.length));
     }
@@ -546,7 +565,7 @@
             if (fullscreen) fullscreen.load.ready();
             this._updateVisibility(true);
             this._videoLoading = false;
-            start(this._video);
+            if (!finishRecovery(this._video)) start(this._video);
         };
         Graphics._onVideoEnd = function () {
             // An event queued by the outgoing decoder must not advance a failed playback.
@@ -562,6 +581,11 @@
         SceneManager.updateWebAudio = syncAudio;
         SceneManager.updateVideos = syncVideos;
         SceneManager.isFocus = isWindowActive;
+        const updateScene = SceneManager.updateScene;
+        SceneManager.updateScene = function () {
+            // Authored cutscenes use game-frame waits alongside their movie and sound.
+            if (!isRecovering()) return updateScene.apply(this, arguments);
+        };
         document.addEventListener('visibilitychange', sync);
         // Resource Retry stops the ticker, so the next frame cannot pause media for us.
         for (const method of ['stop', 'resume']) {
@@ -606,5 +630,5 @@
         sync();
     }
 
-    window.OmoriAndroidMedia = {install, setEditing, setWindowActive, discardScene};
+    window.OmoriAndroidMedia = {install, setEditing, setWindowActive, discardScene, isRecovering};
 })();

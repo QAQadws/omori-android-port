@@ -633,13 +633,13 @@
             else {
                 try {
                     consumeHangmanCheckpoint(load.fingerprint);
-                    // Clock time spent booting or loading the map is not resumed playtime.
-                    Playtime_Manager.clear();
-                    checkpoint = undefined;
                 } catch (error) {
-                    abandonCheckpoint(SceneManager, error);
-                    return;
+                    // The map is playable. A later manual save supersedes the retained copy.
+                    console.warn('Could not retire the resumed Hangman checkpoint', error);
                 }
+                // Clock time spent booting or loading the map is not resumed playtime.
+                Playtime_Manager.clear();
+                checkpoint = undefined;
             }
             // Story scripts may write souvenirs, title state and cutscene flags during the first update.
             if (load.eventFiles) {
