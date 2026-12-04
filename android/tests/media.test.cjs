@@ -1834,3 +1834,38 @@ test('leaving the Faraway karaoke area during a cold decode preserves the reques
         assert.equal(reserved.seek(), 0);
     }
 });
+
+test('the igloo fish quest resumes when its delayed song ends while the menu is open', () => {
+    for (const menuInterrupted of [false, true]) {
+        const {context, Game_Interpreter, AudioManager, requests, decoding, pcm} = audioEngine();
+        const list = mapEventList('Map132.json', 20, 2);
+        vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command108 =', 'Game_Interpreter.prototype.command111 ='), context);
+        const interpreter = new Game_Interpreter();
+        Object.assign(interpreter, {_list: list, _index: 2, _waitCount: 0, _waitMode: ''});
+
+        function advanceToTrapDoor() {
+            while (!interpreter.updateWaitMode() && interpreter.currentCommand().code !== 117) {
+                assert.equal(interpreter.executeCommand(), true);
+            }
+        }
+        advanceToTrapDoor(); // Play ME from the authored page.
+        assert.equal(interpreter.updateWaitMode(), true);
+        assert.equal(AudioManager.isReady(), false);
+        assert.equal(requests[0].url, 'audio/me/xx_fish_song.ogg');
+
+        requests[0].respond(200);
+        decoding[0].done(pcm);
+        assert.equal(AudioManager.isReady(), true); // The menu can now finish opening.
+        assert.equal(AudioManager._meBuffer.isPlaying(), true);
+        if (!menuInterrupted) {
+            advanceToTrapDoor();
+            assert.equal(interpreter.updateWaitMode(), true);
+        }
+        AudioManager._meBuffer.stop(); // Normal end listener clears the buffer.
+
+        assert.equal(AudioManager._meBuffer, null);
+        advanceToTrapDoor();
+        assert.equal(interpreter.currentCommand().code, 117);
+        assert.equal(interpreter.currentCommand().parameters[0], 314); // Continue opening the trap door.
+    }
+});

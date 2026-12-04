@@ -270,6 +270,21 @@ exports.transform = function transform(relativePath, source) {
         list.splice(6, 3, create, play, sound);
         return JSON.stringify(map);
     }
+    if (relativePath === 'data/Map132.json') {
+        const map = JSON.parse(source);
+        const list = map.events[20].pages[2].list;
+        const [song, waitForStart, waitForEnd] = list.slice(2, 5);
+        if (song.code !== 249 || song.parameters[0].name !== 'xx_fish_song' ||
+                waitForStart.code !== 356 ||
+                waitForStart.parameters[0] !== 'Wait For Condition AudioManager._meBuffer.isPlaying()' ||
+                waitForEnd.code !== 356 || waitForEnd.parameters[0] !== 'Wait for ME') {
+            throw new Error('Android port could not locate the igloo fish song wait');
+        }
+        // The map event can be paused by a menu while the effect finishes and clears its buffer.
+        // Wait for ME handles the pending load, playback, and completion without dereferencing it.
+        list[3] = {code: 108, indent: waitForStart.indent, parameters: ['Wait for the fish song to finish.']};
+        return JSON.stringify(map);
+    }
     if (relativePath === 'data/Troops.json') {
         // Battle events can still be waiting when a faded audio source is retired.
         for (const slot of ['_bgmBuffer', '_bgsBuffer']) {
@@ -460,6 +475,13 @@ ${createMask.replace(/^/gm, '    ')}
     }
     if (relativePath === 'js/plugins/GTP_OmoriFixes.js') {
         source = adaptFrameTiming(source);
+        source = replaceRequired(source, 'this._backgroundBitmap = this.snap();',
+            `const previousBackground = this._backgroundBitmap;
+			this._backgroundBitmap = this.snap();
+			// Release the old upload without invalidating a bitmap still held by a sprite.
+			if (previousBackground && previousBackground !== this._backgroundBitmap) {
+				previousBackground.baseTexture.dispose();
+			}`);
         source = replaceRequired(source, 'return Date.now();', 'return OmoriAndroid.playtimeNow();');
         source = replaceRequired(source, 'this._playtime = this._playtime + saveTime;',
             'this._playtime = Math.max(0, this._playtime || 0) + saveTime;');
