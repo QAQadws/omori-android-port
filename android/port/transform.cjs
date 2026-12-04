@@ -372,6 +372,8 @@ exports.transform = function transform(relativePath, source) {
     if (relativePath === 'js/plugins/Omori Name Input.js') {
         source = replaceRequired(source, 'function(name = "", max = 7, wait = true) {',
             'function(name = "", max = LanguageManager.getMessageData("XX_BLUE.Omori_Name_Input").max_chars || 7, wait = true) {');
+        source = replaceRequired(source, '  var letters = name.split("");',
+            '  // Keep supplementary characters from the Android IME in one editor cell.\n  var letters = Array.from(name);');
         source = replaceRequired(source, '        case "{confirm}":', `        case "{systemKeyboard}":
         case "{systemKeyboardSc}":
           if (!OmoriAndroid.editPlayerName(this._nameWindow)) this.playBuzzerSound();
@@ -518,6 +520,9 @@ ${createMask.replace(/^/gm, '    ')}
             source.slice(end + write.length);
     }
     if (relativePath === 'js/plugins/Omori BASE.js') {
+        // A pending tag atlas is itself in the image cache. Check the atlas
+        // directly so its own pending request cannot short-circuit the wait.
+        source = replaceRequired(source, 'if (ImageManager.isReady() && bitmap &&', 'if (bitmap &&');
         // Use the stock vendor icon table for browser, Android and touchscreen controllers.
         source = replaceRequired(source, 'let gamepads = navigator.getGamepads();',
             'let gamepads = OmoriGamepad.getGamepads();');
@@ -531,6 +536,40 @@ ${createMask.replace(/^/gm, '    ')}
         const reset = replaceRequired(source.slice(defaults, end), 'ConfigManager.applyData(ConfigManager);',
             'this.applyData(this);\n  return this.save();');
         return source.slice(0, start) + 'ConfigManager.restoreDefaultConfig = function() {\n' + reset + source.slice(end);
+    }
+    if (relativePath === 'js/plugins/Omori Item Shop.js') {
+        return replaceRequired(source, '  Scene_BaseEX.prototype.terminate.call(this);',
+            `  Scene_BaseEX.prototype.terminate.call(this);
+  // The shop owns its own map snapshot. Release its upload after the scene closes.
+  const snapshot = this._backgroundSprite && this._backgroundSprite.bitmap;
+  if (snapshot) snapshot.baseTexture.dispose();`);
+    }
+    if (relativePath === 'js/plugins/Omori Photo Album.js') {
+        const assignments = /this\.(_pageSprite|_coverPageSprite)\.bitmap = (leftBitmap|rightBitmap|null|this\.makePageBitmap\([01]\));?/g;
+        if (Array.from(source.matchAll(assignments)).length !== 10) {
+            throw new Error('Android port could not locate the photo album page-turn bitmaps');
+        }
+        source = source.replace(assignments, (_, sprite, bitmap) => `this.setFlipBitmap(this.${sprite}, ${bitmap});`);
+        const album = 'Sprite_OmoriPictureAlbum.prototype.constructor = Sprite_OmoriPictureAlbum;';
+        source = replaceRequired(source, album, `${album}
+
+Sprite_OmoriPictureAlbum.prototype.setFlipBitmap = function(sprite, bitmap) {
+  const previous = sprite.bitmap;
+  sprite.bitmap = bitmap;
+  // Page turns own these temporary copies of the album art.
+  if (previous && previous !== bitmap) previous.baseTexture.dispose();
+};`);
+        const scene = 'Scene_OmoriPhotoAlbum.prototype.constructor = Scene_OmoriPhotoAlbum;';
+        return replaceRequired(source, scene, `${scene}
+
+Scene_OmoriPhotoAlbum.prototype.terminate = function() {
+  Scene_BaseEX.prototype.terminate.call(this);
+  const album = this._albumSprite;
+  if (album) {
+    album.setFlipBitmap(album._pageSprite, null);
+    album.setFlipBitmap(album._coverPageSprite, null);
+  }
+};`);
     }
     if (relativePath === 'js/plugins/Omori Main Menu - Scene Options.js') {
         // Android fits the original canvas to its safe viewport and handles immersive mode itself.

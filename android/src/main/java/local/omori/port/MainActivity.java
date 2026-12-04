@@ -138,7 +138,7 @@ public final class MainActivity extends Activity {
         input.setSingleLine(true);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
+        input.setFilters(new InputFilter[] {nameLengthFilter(maxLength)});
         input.setText(name);
         input.setSelectAllOnFocus(true);
         field.addView(input, new FrameLayout.LayoutParams(
@@ -178,6 +178,18 @@ public final class MainActivity extends Activity {
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
         input.requestFocus();
         dialog.show();
+    }
+
+    private static InputFilter nameLengthFilter(int maxLength) {
+        // The game's editor uses one cell per Unicode code point.
+        return (source, start, end, dest, dstart, dend) -> {
+            int existing = Character.codePointCount(dest, 0, dstart)
+                    + Character.codePointCount(dest, dend, dest.length());
+            int remaining = maxLength - existing;
+            if (Character.codePointCount(source, start, end) <= remaining) return null;
+            return remaining <= 0 ? "" : source.subSequence(start,
+                    Character.offsetByCodePoints(source, start, remaining));
+        };
     }
 
     private void finishNameInput(WebView owner, long request, String name) {

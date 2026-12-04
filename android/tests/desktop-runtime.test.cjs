@@ -316,6 +316,58 @@ test('a cold Continue waits for shared event templates and resumes after a trans
     assert.equal(savedEvent.event().name, 'enemyForestBunny');
 });
 
+test('a cold Tag animation waits for its own portrait and background atlases', () => {
+    const commonEvents = JSON.parse(source('data/CommonEvents.json'));
+    const core = source('js/rpg_core.js');
+    const objects = source('js/rpg_objects.js');
+    const pluginFile = 'js/plugins/Omori BASE.js';
+    const plugin = transform(pluginFile, source(pluginFile));
+    const cases = [[11, 'TAGATLAS'], [11, 'TAGATLAS_FA'], [54, 'TAGATLAS_BG_1'], [54, 'TAGATLAS_BG_2']];
+    for (const [id, atlas] of cases) {
+        const list = commonEvents[id].list;
+        const command = list.findIndex(item => item.parameters[0] === `const bitmap = ImageManager.loadAtlas("${atlas}");`);
+        assert.ok(command > 0);
+        assert.equal(list[command + 1].parameters[0], 'this.waitForBitmap(bitmap);');
+        const bitmap = {width: 0, height: 0, isRequestOnly: () => false, isReady() { return this.width > 0; }};
+        const pending = {isRequestOnly: () => false, isReady: () => false};
+        class ImageCache {}
+        const cache = Object.assign(new ImageCache(), {_items: {unrelated: {bitmap: pending}}});
+        const images = {_imageCache: cache, _requestQueue: {_queue: []}, loadAtlas(name) {
+            assert.equal(name, atlas);
+            cache._items[name] = {bitmap};
+            return bitmap;
+        }};
+        class Game_Interpreter {}
+        const ctx = vm.createContext({ImageCache, ImageManager: images, Game_Interpreter});
+        function method(text, name) {
+            const start = text.indexOf(name + ' = function');
+            assert.notEqual(start, -1, name);
+            vm.runInContext(text.slice(start, text.indexOf('\n};', start) + 3), ctx);
+        }
+        method(core, 'ImageCache.prototype.isReady');
+        method(plugin, 'ImageManager.isReady');
+        method(plugin, 'Game_Interpreter.prototype.waitForBitmap');
+        for (const name of ['currentCommand', 'nextEventCode', 'executeCommand', 'command355', 'wait', 'updateWaitCount']) {
+            method(objects, 'Game_Interpreter.prototype.' + name);
+        }
+        const interpreter = Object.assign(new Game_Interpreter(), {_list: list, _index: command, _waitCount: 0});
+        interpreter.waitForBitmap(null);
+        assert.equal(interpreter._waitCount, 0);
+        assert.equal(interpreter.executeCommand(), true);
+        assert.equal(images.isReady(), false);
+        assert.equal(interpreter._index, command, atlas);
+        assert.equal(interpreter._waitCount, 10);
+
+        bitmap.width = bitmap.height = 128;
+        for (let frame = 0; frame < 10; frame++) assert.equal(interpreter.updateWaitCount(), true);
+        assert.equal(interpreter.updateWaitCount(), false);
+        assert.equal(images.isReady(), false, 'the unrelated image is still pending');
+        assert.equal(interpreter.executeCommand(), true);
+        assert.equal(interpreter._index, command + 2, atlas);
+        assert.equal(interpreter._waitCount, 0);
+    }
+});
+
 test('parallel CallEvent commands wait for their own map and share a read only for the same target', async () => {
     const requests = new Map();
     const {ctx} = game({

@@ -121,3 +121,72 @@ test('both virtual keyboards accept Android IME names and keep the game confirma
     bridge.finishPlayerName(abandoned.id, 'different scene');
     assert.equal(input, 'Zoë');
 });
+
+test('Android IME names draw and erase supplementary characters as a single cell', () => {
+    const file = 'js/plugins/Omori Name Input.js';
+    const source = transform(file, fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8'));
+    let request;
+    let confirmed;
+    let buzzes = 0;
+    const cells = [];
+    const context = vm.createContext({
+        OmoriHost: {gameLanguage: () => 'sc', requestNameInput(id) { request = id; return true; }},
+        document: {hidden: false},
+        performance: {now: () => 600},
+        SceneManager: {_scene: {}},
+        OmoriGamepad: {resetWindowInput() {}},
+        OmoriAndroidMedia: {setWindowActive() {}},
+        Window_Selectable: class {},
+        Window_OmoriNameInputName: class {},
+        LanguageManager: {_language: 'sc', getMessageData: () => ({text: 'omocat'})},
+        SoundManager: {playCancel() {}},
+        Window_OmoriInputLetters: {hiraganaToKatakana: text => text},
+        $gameSystem: {_badWords: ['blocked']},
+        $gameVariables: {setValue(id, value) { confirmed = [id, value]; }},
+        _TDS_: {NameInput: {params: {nameVariableID: 18}}}
+    });
+    context.window = context;
+    vm.runInContext(fs.readFileSync(path.resolve(__dirname, '../port/runtime.js'), 'utf8'), context);
+    for (const method of ['clearName', 'name', 'back', 'refreshText']) {
+        const start = source.indexOf('Window_OmoriNameInputName.prototype.' + method + ' = function');
+        const end = method === 'name' ? source.indexOf('\n', start) : source.indexOf('\n};', start) + 3;
+        assert.ok(start >= 0 && end > start);
+        vm.runInContext(source.slice(start, end), context);
+    }
+    const start = source.indexOf('class VirtualKeyboard extends');
+    const end = source.indexOf('Window_Candidate =', start);
+    vm.runInContext(source.slice(start, end) + '\nthis.keyboard = new VirtualKeyboard();', context);
+    const keyboard = context.keyboard;
+    const nameWindow = new context.Window_OmoriNameInputName();
+    nameWindow._maxCharacters = 6;
+    nameWindow.close = () => {};
+    nameWindow.contents = {width: 156, height: 80, clearRect() { cells.length = 0; },
+        fillRect() {}, drawText(glyph) { cells.push(glyph); }};
+    nameWindow.clearName('SUNNY');
+    keyboard._nameWindow = nameWindow;
+    keyboard.dispose = () => {};
+    keyboard.playBuzzerSound = () => { buzzes++; };
+
+    function applyIme(text) {
+        assert.ok(context.OmoriAndroid.editPlayerName(nameWindow));
+        context.OmoriAndroid.finishPlayerName(request, text);
+    }
+
+    applyIme('𠮷ABCDE');
+    assert.deepEqual(cells, ['𠮷', 'A', 'B', 'C', 'D', 'E']);
+    assert.equal(nameWindow.name(), '𠮷ABCDE');
+
+    applyIme('晴𠮷');
+    keyboard.processCancel();
+    assert.equal(nameWindow.name(), '晴');
+    keyboard.confirmEntry();
+    assert.deepEqual(confirmed, [18, '晴']);
+
+    confirmed = undefined;
+    applyIme('𠮷');
+    keyboard.processCancel();
+    keyboard.confirmEntry();
+    assert.equal(nameWindow.name(), '');
+    assert.equal(confirmed, undefined);
+    assert.equal(buzzes, 1);
+});
