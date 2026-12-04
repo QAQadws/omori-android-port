@@ -389,7 +389,7 @@ test('the face pad keeps a resting thumb out of the game until the overlay is hi
     await touch('touchEnd', []);
 });
 
-function browserGamepad() {
+function browserGamepad(plugins = '') {
     const root = path.resolve(__dirname, '../..');
     const core = fs.readFileSync(path.join(root, 'js/rpg_core.js'), 'utf8');
     const stockInput = core.slice(core.indexOf('function Input()'), core.indexOf('function TouchInput()'));
@@ -404,12 +404,142 @@ function browserGamepad() {
         window.Sprite_InputButton = class {};
         window.Window_OmoMenuOptionsControls = class {};
         Input.gamepadMapper[1] = 'escape';
-    ` + bridge + `
+    ` + plugins + bridge + `
         OmoriGamepad.install();
         Input.clear();
         Input._setupEventHandlers();
     `;
 }
+
+function browserKeyboard() {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../js/plugins/Omori Name Input.js'), 'utf8');
+    return source.slice(source.indexOf('function KeyboardInput()'), source.indexOf('KeyboardInput.isCapsLockOn')) +
+        'KeyboardInput.clear(); KeyboardInput._setupEventHandlers();';
+}
+
+test('held keyboard keys do not choose their own bindings or activate the restored game', browserTestOptions, async t => {
+    const file = 'js/plugins/Omori Main Menu - Scene Options.js';
+    const options = transform(file, fs.readFileSync(path.resolve(__dirname, '../..', file), 'utf8'));
+    const start = options.indexOf('Window_OmoMenuOptionsControls.prototype.onCommandOk =');
+    const end = options.indexOf('// Window_OmoMenuOptionsControls.prototype.updateCursor', start);
+    assert.ok(start >= 0 && end > start);
+    const {evaluate, send} = await openFixture(t);
+    await evaluate(browserGamepad(browserKeyboard() + options.slice(start, end)) + `
+        Array.prototype.contains = Array.prototype.includes;
+        window.TouchInput = {isPressed:()=>false, isTriggered:()=>false};
+        LanguageManager.getInputName = (type, code)=>String(code);
+        Input.keyMapper = {16:'shift', 90:'ok'};
+        window.menu = Object.assign(new Window_OmoMenuOptionsControls(), {
+            _optionsList:[{keyboard:true,key:16,map:'shift'}, {}, {keyboard:true,key:90,map:'ok'}], index:()=>0,
+            _keyPromptWindow:{open(){},close(){}}, refresh(){}, activate(){}, makeOptionsList(){},
+            preventNumpadToDirectional:()=>false
+        });
+        window.frame = ()=>{Input.update(); KeyboardInput.update();};
+    `);
+    const key = (type, code, repeat = false) => send('Input.dispatchKeyEvent', {
+        type, key: String.fromCharCode(code).toLowerCase(), code:'Key'+String.fromCharCode(code),
+        windowsVirtualKeyCode:code, autoRepeat:repeat
+    });
+    await key('rawKeyDown', 90);
+    await evaluate('frame(); menu.onCommandOk();');
+    assert.equal(await evaluate('menu._waitingForInput'), true);
+    await key('rawKeyDown', 90, true);
+    await evaluate('frame(); menu.updateInputReplacement();');
+    assert.equal(await evaluate('menu._waitingForInput'), true, 'held Z cannot choose itself');
+    await key('rawKeyDown', 74);
+    await evaluate('frame(); menu.updateInputReplacement();');
+    assert.deepEqual(await evaluate('[menu._waitingForInput,Input.keyMapper[74],Input.keyMapper[90]]'), [false,'shift','ok']);
+    await key('rawKeyDown', 74, true);
+    assert.deepEqual(await evaluate("frame(); [Input.isPressed('shift'),KeyboardInput._latestEvent !== null]"), [false,false]);
+    await key('keyUp', 74);
+    await key('keyUp', 90);
+    await key('rawKeyDown', 74);
+    assert.equal(await evaluate("frame(); Input.isTriggered('shift')"), true);
+});
+
+test('a keyboard key held through window focus loss cannot retrigger until a new press', browserTestOptions, async t => {
+    const {evaluate, send} = await openFixture(t);
+    await evaluate(browserGamepad(browserKeyboard()) + "Input.keyMapper[90] = 'ok';");
+    const key = (type, repeat = false) => send('Input.dispatchKeyEvent', {
+        type, key:'z', code:'KeyZ', windowsVirtualKeyCode:90, autoRepeat:repeat
+    });
+    const frame = () => evaluate("Input.update(); KeyboardInput.update(); [Input.isPressed('ok'),!!KeyboardInput._latestEvent]");
+    await key('rawKeyDown');
+    assert.deepEqual(await frame(), [true, true]);
+    await evaluate("window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))");
+    await key('rawKeyDown', true);
+    assert.deepEqual(await frame(), [false, false]);
+    await key('keyUp');
+    await key('rawKeyDown');
+    assert.deepEqual(await frame(), [true, true]);
+});
+
+test('an Android window pause clears held input even when WebView retains DOM focus', browserTestOptions, async t => {
+    const {evaluate, point, send} = await openFixture(t);
+    const runtime = fs.readFileSync(path.resolve(__dirname, '../port/runtime.js'), 'utf8');
+    await evaluate(browserGamepad(browserKeyboard()) + `
+        window.OmoriHost = {gameLanguage:()=> 'en'};
+        Input.keyMapper[90] = 'ok';
+    ` + runtime);
+    const key = (type, repeat = false) => send('Input.dispatchKeyEvent', {
+        type, key:'z', code:'KeyZ', windowsVirtualKeyCode:90, autoRepeat:repeat
+    });
+    const left = await point(faceButton(14));
+    const right = await point(faceButton(15));
+    const touch = (type, target) => send('Input.dispatchTouchEvent', {type,
+        touchPoints: target ? [{id:1,x:target.x,y:target.y}] : []});
+    const frame = () => evaluate("Input.update(); KeyboardInput.update(); [Input.isPressed('ok'), !!KeyboardInput._latestEvent, Input.dir4]");
+    await key('rawKeyDown');
+    await touch('touchStart', left);
+    assert.deepEqual(await frame(), [true,true,4]);
+    // MainActivity reports loss and recovery of window focus independently of WebView's DOM.
+    await evaluate('OmoriGamepad.clearNativePads(); OmoriAndroid.setWindowActive(false); OmoriAndroid.setWindowActive(true)');
+    await key('rawKeyDown', true);
+    await touch('touchMove', right);
+    assert.deepEqual(await frame(), [false,false,0]);
+    await touch('touchEnd');
+    await key('rawKeyDown'); // Android may have delivered the previous release to another window.
+    await touch('touchStart', right);
+    assert.deepEqual(await frame(), [true,true,6]);
+    await key('keyUp');
+    await touch('touchEnd');
+});
+
+test('a native window interruption ends the current layout gesture and keeps the editor open', browserTestOptions, async t => {
+    const {evaluate, point, tap, resize, send} = await openFixture(t);
+    await resize(800, 400);
+    const runtime = fs.readFileSync(path.resolve(__dirname, '../port/runtime.js'), 'utf8');
+    await evaluate(browserGamepad() + "window.OmoriHost={gameLanguage:()=> 'en'};" + runtime);
+    const interrupt = () => evaluate('OmoriAndroid.setWindowActive(false); OmoriAndroid.setWindowActive(true)');
+    const touch = (type, target) => send('Input.dispatchTouchEvent', {type,
+        touchPoints:target ? [{id:1,x:target.x,y:target.y}] : []});
+    await touch('touchStart', await point('.layout-toggle'));
+    await interrupt();
+    await touch('touchEnd');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false, 'an old release cannot open settings');
+    await tap('.layout-toggle');
+    const slider = await point(opacity);
+    await touch('touchStart', {x:slider.x - slider.width/4,y:slider.y});
+    const draftOpacity = await evaluate('document.querySelector(".layout-opacity input").value');
+    await interrupt();
+    await touch('touchMove', {x:slider.x + slider.width/4,y:slider.y});
+    await touch('touchEnd');
+    assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), draftOpacity,
+        'an interrupted slider retains its last chosen value');
+    await tap('.layout-move');
+    const start = await point(face);
+    await touch('touchStart', start);
+    await touch('touchMove', {x:start.x-20,y:start.y});
+    const draft = await point(face);
+    await interrupt();
+    await touch('touchMove', {x:start.x-80,y:start.y});
+    await touch('touchEnd');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), true);
+    assert.deepEqual(await point(face), draft, 'previous edits stay and the old drag cannot move them');
+    await tap('.layout-toggle');
+    await tap('.layout-done');
+    assert.equal(await evaluate('OmoriControls.isEditing()'), false);
+});
 
 test('a reloaded page consumes held Android inputs and keeps fresh edges from each controller', browserTestOptions, async t => {
     const {evaluate, reload} = await openFixture(t);

@@ -201,6 +201,17 @@
         suppressHeldButtons(virtual);
     }
 
+    function resetWindowInput() {
+        suppressHeldKeys();
+        heldKeys.clear(); // Android can deliver the matching keyup to another window.
+        clearNativePads();
+        if (window.OmoriControls && OmoriControls.releaseTouches) OmoriControls.releaseTouches();
+        else clear();
+        if (window.Input) Input.clear();
+        if (window.TouchInput && TouchInput.clear) TouchInput.clear();
+        if (window.KeyboardInput) KeyboardInput.clear();
+    }
+
     function refreshControls() {
         if (window.OmoriControls && OmoriControls.refreshMapping) OmoriControls.refreshMapping();
     }
@@ -216,14 +227,16 @@
             shortcutHolds.delete(index);
             delete activePads[index];
         });
-        window.addEventListener('blur', () => { focused = false; heldKeys.clear(); clearNativePads(); clear(); });
+        window.addEventListener('blur', () => { focused = false; resetWindowInput(); });
         window.addEventListener('focus', () => { resuming = !focused; focused = true; });
         // Filter before both MV's gameplay listener and OMORI's raw typing listener.
         document.addEventListener('keydown', event => {
             const code = event.keyCode;
-            const fresh = !event.repeat && !heldKeys.has(code);
+            const held = heldKeys.has(code);
+            const fresh = !event.repeat && !held;
             if (fresh) suppressedKeys.delete(code); // A release can be missed while unfocused.
-            heldKeys.add(code);
+            if (!event.repeat) heldKeys.add(code);
+            else if (!held) suppressedKeys.add(code); // An OS repeat has no matching press in this window.
             const retry = isRetryPending();
             if (retry) suppressedKeys.add(code);
             if (!suppressedKeys.has(code)) return;
@@ -484,7 +497,9 @@
         controls.onCommandOk = function () {
             // Stock onCommandOk clears Input, including the raw states.
             const opening = Input._gamepadStates.map(state => state.slice());
+            const previous = Input._currentState;
             confirm.call(this);
+            if (Input._currentState !== previous) suppressHeldKeys();
             if (this._waitingForInput) {
                 setCapture(this, opening);
                 this._gamePadInputDelay = 0;
@@ -512,12 +527,16 @@
                 });
             });
             Input._gamepadStates = candidates;
+            const previous = Input._currentState;
             try {
                 replace.call(this);
             } finally {
                 // Stock clears and re-polls input after a successful binding.
                 if (Input._gamepadStates === candidates) Input._gamepadStates = raw;
             }
+            // The stock window clears accepted and invalid key events. Wait for a
+            // new physical press before an OS key repeat can reopen or fill it.
+            if (Input._currentState !== previous) suppressHeldKeys();
             if (!this._waitingForInput) setCapture(null);
         };
         window.addEventListener('omori-back', () => {
@@ -541,6 +560,6 @@
         installed = true;
     }
 
-    window.OmoriGamepad = {install, setButtons, tap, clear, action, visibilityButton, suppressHeldKeys,
+    window.OmoriGamepad = {install, setButtons, tap, clear, action, visibilityButton, suppressHeldKeys, resetWindowInput,
         getGamepads: () => activePads, updateNativePad, removeNativePad, clearNativePads};
 })();

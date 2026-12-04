@@ -83,6 +83,10 @@
         button.addEventListener('click', event => {
             if (event.detail === 0 && !event.pointerType && !(event.sourceCapabilities && event.sourceCapabilities.firesTouchEvents)) action();
         });
+        return () => {
+            if (pointer !== null && button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer);
+            pointer = null;
+        };
     }
 
     function install(root, clearEditorInput) {
@@ -402,12 +406,35 @@
             if (panel.contains(document.activeElement) || document.activeElement === settings) document.activeElement.blur();
         }
 
-        activate(settings, () => editing ? showToolbar(true) : open());
-        activate(move, () => showToolbar(false));
-        activate(discard, () => close(false));
-        activate(done, () => close(true));
-        activate(reset, () => { releaseDrag(); current = defaults(); refresh(); });
-        activate(dock, () => { panel.classList.toggle('is-bottom'); labels(); });
+        const releaseButtons = [
+            activate(settings, () => editing ? showToolbar(true) : open()),
+            activate(move, () => showToolbar(false)),
+            activate(discard, () => close(false)),
+            activate(done, () => close(true)),
+            activate(reset, () => { releaseDrag(); current = defaults(); refresh(); }),
+            activate(dock, () => { panel.classList.toggle('is-bottom'); labels(); })
+        ];
+        const activeRanges = new Map();
+        panel.addEventListener('pointerdown', event => {
+            if (event.target.type === 'range') activeRanges.set(event.target, {pointer:event.pointerId});
+        });
+        for (const type of ['pointerup', 'pointercancel']) {
+            window.addEventListener(type, event => {
+                for (const [range, drag] of activeRanges) if (drag.pointer === event.pointerId) activeRanges.delete(range);
+            }, true);
+        }
+        panel.addEventListener('input', event => {
+            const drag = activeRanges.get(event.target);
+            if (!drag || drag.heldValue === undefined) return;
+            // Chromium's native slider can keep dragging after pointer capture ends.
+            event.target.value = drag.heldValue;
+            event.stopPropagation();
+        }, true);
+        function releasePointers() {
+            releaseDrag();
+            for (const release of releaseButtons) release();
+            for (const [range, drag] of activeRanges) drag.heldValue = range.value;
+        }
         opacity.input.addEventListener('input', () => { current.opacity = Number(opacity.input.value); applyOpacity(); });
         for (const id of groupIds) {
             sizeRanges[id].input.addEventListener('input', () => {
@@ -470,11 +497,10 @@
                 if (!event.repeat) close(false, event.keyCode);
             }
         }, true);
-        window.addEventListener('blur', releaseDrag);
         if (window.ResizeObserver) new ResizeObserver(refresh).observe(safe);
         else window.addEventListener('resize', refresh);
         refresh();
-        return {isEditing: () => editing, cancel: () => close(false), refresh};
+        return {isEditing: () => editing, cancel: () => close(false), refresh, releasePointers};
     }
 
     window.OmoriControlLayout = {install};

@@ -56,6 +56,11 @@
         OmoriGamepad.clear();
     }
 
+    function releaseTouches() {
+        clearContacts();
+        if (layout) layout.releasePointers();
+    }
+
     function isEditing() {
         return Boolean(layout && layout.isEditing());
     }
@@ -269,16 +274,16 @@
         controls.addEventListener('contextmenu', event => event.preventDefault());
         controls.addEventListener('focusin', refreshMapping);
         window.addEventListener('load', refreshMapping);
-        window.addEventListener('blur', clearContacts);
-        window.addEventListener('pagehide', clearContacts);
+        window.addEventListener('blur', releaseTouches);
+        window.addEventListener('pagehide', releaseTouches);
         document.addEventListener('visibilitychange', () => {
-            if (document.hidden) clearContacts();
+            if (document.hidden) releaseTouches();
             else refreshMapping();
         });
     }
 
     window.OmoriControls = {
-        refreshMapping, toggleVisibility,
+        refreshMapping, toggleVisibility, releaseTouches,
         isEditing,
         cancelEdit() { if (isEditing()) layout.cancel(); },
         setRemapping(active) {

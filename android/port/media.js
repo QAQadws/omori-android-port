@@ -103,10 +103,16 @@
             buffer._cancelLoad();
         }
 
-        for (const channel of ['Bgm', 'Bgs', 'Me']) {
-            const slot = '_' + channel.toLowerCase() + 'Buffer';
+        const channels = [
+            ['Bgm', '_bgmBuffer', '_currentBgm'],
+            ['Bgs', '_bgsBuffer', '_currentBgs'],
+            ['Me', '_meBuffer'],
+            ['DangerBgs', '_dangerBgsBuffer', '_dangerBgs']
+        ];
+        for (const [channel, slot, current] of channels) {
             const stopMethod = 'stop' + channel;
             const stop = AudioManager[stopMethod];
+            if (!stop) continue;
             AudioManager[stopMethod] = function () {
                 const buffer = this[slot];
                 stop.apply(this, arguments);
@@ -118,7 +124,7 @@
             const fade = AudioManager[fadeMethod];
             AudioManager[fadeMethod] = function (duration) {
                 const buffer = this[slot];
-                const fadingLoop = channel !== 'Me' && this['_current' + channel] && buffer && buffer._gainNode;
+                const fadingLoop = current && this[current] && buffer && buffer._gainNode;
                 fade.call(this, duration);
                 // A pending buffer has no sound to fade. Retire it just like an explicit stop.
                 if (isPending(buffer)) this[stopMethod]();

@@ -24,7 +24,8 @@ function fixture(files = new Map()) {
         crypto: webcrypto,
         Scene_OmoriFile: class {loadGame() {}}, $gameTemp: {},
         Bitmap: class {_onError() {}}, ImageManager: {_imageCache: {_items: {}}},
-        SceneManager: {isFocus: () => true, catchException(error) {throw error;}}, Scene_OmoriTitleScreen: class {},
+        EXA: {FC: {}}, SceneManager: {_stack: [], isFocus: () => true, isCurrentSceneStarted() {return !!this._scene;},
+            updateScene() {this._scene.update();}, catchException(error) {throw error;}}, Scene_OmoriTitleScreen: class {},
         Graphics: {render() {this._rendered = !this.skipFrame;}},
         LanguageManager: { getMessageData: () => ({}) }, AudioManager: {stopAll() {}},
         Playtime_Manager: {clear() {this.accumulator = 0;}},
@@ -266,7 +267,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     assert.ok(files.has(44));
     const resumed = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
     resumed.start();
-    resumed.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.render(resumed);
     assert.ok(!files.has(44));
     assert.equal(read("$eventData.valueExt('eventcon', 99, 6)[1]"), 1);
@@ -288,7 +289,7 @@ test('MV and OMORI restore playable slots, reject damaged game objects and prese
     ctx.OmoriHost.renameSave = () => false;
     const replayed = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
     replayed.start();
-    replayed.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.render(replayed);
     assert.equal(target, ctx.Scene_OmoriTitleScreen);
     assert.equal(ctx.SceneManager._scene, null);
@@ -407,6 +408,79 @@ test('ordinary loads restore the previous session and file menu on setup or map 
     assert.throws(() => ctx.SceneManager.catchException(Error('other error')), /other error/);
 });
 
+test('loads follow a transfer queued by the saved event until the destination either draws or fails', () => {
+    const transfer = JSON.parse(source('data/Map015.json')).events[104].pages
+        .flatMap(page => page.list).find(command => command.code === 201);
+    assert.equal(transfer.parameters[1], 19);
+    for (const id of [2, 44]) {
+        for (const fail of [true, false]) {
+            const {ctx, files, read, liveParty, liveMap, liveTiles} = ordinaryLoadFixture();
+            read(source('js/rpg_objects.js'));
+            const install = (file, method) => {
+                const script = source(file);
+                const start = script.indexOf(method + ' = function(');
+                read(script.slice(start, script.indexOf('\n};', start) + 3));
+            };
+            install('js/rpg_managers.js', 'SceneManager.changeScene');
+            install('js/rpg_scenes.js', 'Scene_Map.prototype.updateTransferPlayer');
+            Object.assign(ctx.SceneManager, {isSceneChanging() {return !!this._nextScene;},
+                isCurrentSceneBusy: () => false, onSceneCreate() {}});
+            Object.assign(ctx.Scene_Map.prototype, {attachReservation() {}, terminate() {}});
+            ctx.$gamePlayer = read('Object.create(Game_Player.prototype)');
+            ctx.$gameMessage = {isBusy: () => false};
+            ctx.Playtime_Manager.clear = () => {};
+            ctx.StorageManager.remove = slot => files.delete(slot);
+            if (id === 44) files.set(id, 'checkpoint bytes');
+            const originalBytes = files.get(id);
+            ctx.OmoriPersistence.install();
+            if (id === 44) ctx.OmoriPersistence.resumeHangmanCheckpoint({fadeOutAll() {}});
+            else {
+                const menu = ctx.SceneManager._scene = new ctx.Scene_OmoriFile();
+                menu.loadGame();
+                menu.terminate();
+            }
+            const sourceMap = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+            ctx.SceneManager._nextScene = null;
+            ctx.$gameParty.inBattle = () => false;
+            sourceMap.update = () => {
+                const interpreter = new ctx.Game_Interpreter();
+                interpreter._params = transfer.parameters;
+                interpreter.command201();
+                sourceMap.updateTransferPlayer();
+            };
+            ctx.SceneManager.updateScene();
+            ctx.Graphics.render(sourceMap);
+            const destination = ctx.SceneManager._nextScene;
+            assert.ok(destination instanceof ctx.Scene_Map);
+            assert.equal(ctx.$gamePlayer.newMapId(), 19);
+            assert.equal(files.get(id), originalBytes);
+            destination.create = () => {
+                ctx.$dataMap = {id: 19};
+                ctx.DataManager._tempTiledData = {layers: []};
+                if (fail) throw Error('map 19 did not initialize');
+            };
+            try { ctx.SceneManager.changeScene(); } catch (error) { ctx.SceneManager.catchException(error); }
+            if (fail) {
+                assert.equal(destination.released, true);
+                assert.equal(ctx.$gameParty, liveParty);
+                assert.equal(ctx.$dataMap, liveMap);
+                assert.equal(ctx.DataManager._tempTiledData, liveTiles);
+                assert.deepEqual(ctx.SceneManager._stack, [ctx.Scene_OmoriTitleScreen]);
+                assert.ok(ctx.SceneManager._nextScene instanceof (id === 44 ? ctx.Scene_OmoriTitleScreen : ctx.Scene_OmoriFile));
+                assert.equal(files.get(id), originalBytes);
+            } else {
+                ctx.Graphics.render(destination);
+                assert.equal(files.get(id), originalBytes, 'destination must update first');
+                ctx.SceneManager.updateScene();
+                ctx.Graphics.render(destination);
+                assert.equal(files.has(id), id !== 44);
+                assert.equal(ctx.$gameParty.id, id);
+                assert.throws(() => ctx.SceneManager.catchException(Error('later error')), /later error/);
+            }
+        }
+    }
+});
+
 test('a saved child event failing during the first map update discards its movie and restores the previous session', () => {
     const {ctx, files, read, liveParty} = ordinaryLoadFixture();
     const objects = source('js/rpg_objects.js');
@@ -452,7 +526,7 @@ test('a saved child event failing during the first map update discards its movie
     broken.intro._list = list;
     broken.intro._index = movieIndex;
     broken.interpreter._childInterpreter = {};
-    try { broken.update(); } catch (error) {
+    try { ctx.SceneManager.updateScene(); } catch (error) {
         assert.deepEqual(playing.get(1), {name: 'whitespace_something.webm', scene: broken, playing: true});
         ctx.SceneManager.catchException(error);
     }
@@ -465,7 +539,7 @@ test('a saved child event failing during the first map update discards its movie
     assert.equal(files.get(2), 'original bytes');
 
     const healthy = enterSavedMap();
-    healthy.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.render(healthy);
     assert.equal(ctx.$gameParty.id, 2);
     assert.throws(() => ctx.SceneManager.catchException(Error('later error')), /later error/);
@@ -502,7 +576,7 @@ test('an ordinary load rolls back a failed first draw after the WebGL context re
         map.updateTransform = () => {};
         map.renderWebGL = draw;
         map.start();
-        map.update();
+        ctx.SceneManager.updateScene();
         return map;
     }
 
@@ -620,7 +694,7 @@ test('a broken destination tileset abandons a pending load and cannot poison lat
     replacement._loadingState = 'loaded';
     const loadedMap = ctx.SceneManager._scene;
     loadedMap.start();
-    loadedMap.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.render(loadedMap);
     // An image requested during ordinary active gameplay still offers Retry.
     ctx.ResourceHandler._defaultRetryInterval = [];
@@ -710,7 +784,7 @@ test('a failed Toast Grave note restores the previous session and cancels the ab
     for (const request of requests.slice(count)) request.respond(200);
     assert.equal(ctx.AudioManager.isReady(), true);
     loadedMap.start();
-    loadedMap.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.render(loadedMap);
     ctx.ResourceHandler._defaultRetryInterval = [];
     ctx.AudioManager.reserveSe('SE_light_match');
@@ -1048,7 +1122,7 @@ test('a hidden checkpoint survives an unfocused start until the map updates and 
     ctx.SceneManager.isFocus = () => true;
     ctx.Graphics.render(map);
     assert.equal(files.has(44), true);
-    map.update();
+    ctx.SceneManager.updateScene();
     ctx.Graphics.skipFrame = true;
     ctx.Graphics.render(map);
     assert.equal(files.has(44), true);
@@ -1086,7 +1160,7 @@ test('Hangman retains its checkpoint when the WebGL context is lost or the first
         map.updateTransform = () => {};
         map.renderWebGL = draw;
         map.start();
-        map.update();
+        ctx.SceneManager.updateScene();
         return map;
     }
 
@@ -1110,6 +1184,30 @@ test('Hangman retains its checkpoint when the WebGL context is lost or the first
     ctx.Graphics.render(healthy);
     assert.equal(drawn, 1);
     assert.equal(ctx.$gameParty.id, 'checkpoint');
+    assert.equal(files.has(44), false);
+});
+
+test('resuming one checkpoint does not remove a replacement installed while the map was loading', () => {
+    const files = new Map([[44, 'first checkpoint']]);
+    const {ctx} = fixture(files);
+    ctx.$gameSystem = {versionId: () => 1};
+    ctx.$dataSystem.versionId = 1;
+    ctx.SceneManager.goto = type => {ctx.SceneManager._nextScene = new type();};
+    ctx.DataManager.loadGame = id => ctx.StorageManager.exists(id);
+    ctx.StorageManager.remove = id => files.delete(id);
+    const boot = {fadeOutAll() {}};
+    function resume() {
+        ctx.OmoriPersistence.resumeHangmanCheckpoint(boot);
+        const map = ctx.SceneManager._scene = ctx.SceneManager._nextScene;
+        ctx.SceneManager._nextScene = null;
+        ctx.SceneManager.updateScene();
+        return map;
+    }
+    const original = resume();
+    files.set(44, 'newer checkpoint');
+    ctx.Graphics.render(original);
+    assert.equal(files.get(44), 'newer checkpoint');
+    ctx.Graphics.render(resume());
     assert.equal(files.has(44), false);
 });
 
@@ -1143,7 +1241,7 @@ test('a checkpoint retired after unlink fails stays consumed on relaunch, even i
     assert.equal(files.get(44), 'original checkpoint');
     const map = first.SceneManager._scene = first.SceneManager._nextScene;
     map.start();
-    map.update();
+    first.SceneManager.updateScene();
     first.Graphics.render(map);
     assert.equal(files.has(44), false);
     assert.equal(files.get(retiredPath), 'original checkpoint');
@@ -1157,7 +1255,7 @@ test('a checkpoint retired after unlink fails stays consumed on relaunch, even i
     assert.ok(restarted.SceneManager._nextScene instanceof restarted.Scene_Map);
     const nextMap = restarted.SceneManager._scene = restarted.SceneManager._nextScene;
     nextMap.start();
-    nextMap.update();
+    restarted.SceneManager.updateScene();
     restarted.Graphics.render(nextMap);
     assert.equal(files.has(44), false);
 });

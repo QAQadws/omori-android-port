@@ -356,6 +356,26 @@ test('CallEvent retries an asset failure only while its command is waiting and u
     assert.deepEqual(requested, ['/data/Map006.json', '/data/Map006.json', '/data/Map009.json']);
 });
 
+test('CallEvent resolves the correct map after Continue rolls back the published map object', async () => {
+    const requests = [];
+    const {ctx} = game({
+        host: {exists: key => /^data\/Map\d+\.json$/.test(key)},
+        fetch: async url => {
+            requests.push(url);
+            return {ok: true, text: () => source(url.slice(1))};
+        }
+    });
+    await ctx.DataManager.loadMapData(108);
+    const previous = ctx.$dataMap;
+    await ctx.DataManager.loadMapData(6);
+    ctx.$dataMap = previous; // A subsequent scene setup failed.
+    assert.equal(ctx.OmoriAndroid.callEventMap(108), previous);
+    assert.equal(ctx.OmoriAndroid.callEventMap(6), null);
+    await tick();
+    assert.equal(ctx.OmoriAndroid.callEventMap(6).events[86].name, 'ORAGNE JOE');
+    assert.deepEqual(requests, ['/data/Map108.json', '/data/Map006.json', '/data/Map006.json']);
+});
+
 test('a second map starts its own CallEvent load and retires the source map retry', async () => {
     let attempts = 0;
     const target = '/data/Map006.json';

@@ -286,6 +286,26 @@ exports.transform = function transform(relativePath, source) {
         return useNativeErrorRecovery(source, 'Graphics.printFullError = function(name, message, stack) {',
             'stack || (name + ": " + message)');
     }
+    if (relativePath === 'js/plugins/YIN - Minigame - PizzaDelivery.js') {
+        // Delivery retries can pick the same house, whose localized hints are shared.
+        source = replaceRequired(source, 'var wordPool = houseHintsPt1[chosenHouse];',
+            'var wordPool = houseHintsPt1[chosenHouse].slice();');
+        // The atlas returns drawable placeholders before it has copied the lettering.
+        // Poll while this window is active so an abandoned note cannot redraw later.
+        source = replaceRequired(source, '    this.refresh(text);', `    const paper = ImageManager.loadPicture('PIZZA-Background');
+    const letters = ImageManager.loadAtlas('MN_PizzaItems');
+    this._drawPendingNote = () => {
+        if (!paper.isReady() || !letters.isReady()) return;
+        this._drawPendingNote = null;
+        this.refresh(text);
+    };
+    this._drawPendingNote();`);
+        return replaceRequired(source, '    if (Input.isTriggered("ok")) {', `    if (this._drawPendingNote) {
+        this._drawPendingNote();
+        return;
+    }
+    if (Input.isTriggered("ok")) {`);
+    }
     if (relativePath === 'js/libs/pixi-picture.js') {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',
             'var frame = sprite._omoriSampleFrame || sprite.texture.frame;');

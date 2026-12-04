@@ -34,6 +34,7 @@
     }
 
     function setWindowActive(active) {
+        if (active !== windowActive && window.OmoriGamepad && OmoriGamepad.resetWindowInput) OmoriGamepad.resetWindowInput();
         windowActive = active;
         syncGameActivity();
     }
@@ -155,7 +156,7 @@
     const callEventMaps = new Map();
     const emptyCallEventMap = {events: []};
     let callEventSource;
-    let loadedMapId;
+    const publishedMapIds = new WeakMap();
     let mapRequest;
 
     function cancelMapLoad(scene) {
@@ -169,7 +170,7 @@
 
     function callEventMap(mapId) {
         // The currently published map already contains its own event pages.
-        if (mapId === loadedMapId && window.$dataMap) return window.$dataMap;
+        if (window.$dataMap && publishedMapIds.get($dataMap) === mapId) return $dataMap;
         let entry = callEventMaps.get(mapId);
         if (!entry) {
             const key = 'data/Map' + String(mapId).padStart(3, '0') + '.json';
@@ -303,7 +304,6 @@
                 callEventMaps.clear();
                 callEventSource = mapId;
             }
-            loadedMapId = undefined;
             this.unloadTiledMapData();
             this._mapLoader = false;
             if (mapId <= 0) {
@@ -357,7 +357,8 @@
                 window.$dataMap = data;
                 manager._tempTiledData = tiled;
                 manager.onLoad(data);
-                loadedMapId = mapId;
+                // A failed Continue can republish the previous map object from its session snapshot.
+                publishedMapIds.set(data, mapId);
                 manager._tiledLoaded = true;
                 manager._mapLoader = true;
                 mapRequest = undefined;

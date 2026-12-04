@@ -18,6 +18,7 @@ const scenes = fs.readFileSync(path.join(__dirname, '../../js/rpg_scenes.js'), '
 const preloadFile = 'js/plugins/Aetherflow_PreloadEverything.js';
 const preloadScript = transform(preloadFile, fs.readFileSync(path.join(__dirname, '../..', preloadFile), 'utf8'));
 const yepCoreScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/YEP_CoreEngine.js'), 'utf8');
+const battleScript = fs.readFileSync(path.join(__dirname, '../../js/plugins/Omori Battle System.js'), 'utf8');
 
 function methods(source, begin, end) {
     return source.slice(source.indexOf(begin), source.indexOf(end, source.indexOf(begin)));
@@ -130,9 +131,11 @@ function game(audioGlobals = {}) {
             vm.runInContext(methods(core, 'function WebAudio() {', 'function Html5Audio() {'), context);
             vm.runInContext(methods(managers, 'AudioManager.isCurrentBgm =', 'AudioManager.playSe ='), context);
             vm.runInContext(methods(managers, 'AudioManager.updateSeParameters =', 'AudioManager.stopAll ='), context);
+            vm.runInContext(methods(managers, 'AudioManager.saveBgm =', 'AudioManager.createBuffer ='), context);
             vm.runInContext(methods(managers, 'AudioManager.createBuffer =', 'AudioManager.audioFileExt ='), context);
             vm.runInContext(methods(managers, 'AudioManager.shouldUseHtml5Audio =', 'AudioManager.checkErrors ='), context);
             vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command241 =', 'Game_Interpreter.prototype.command261 ='), context);
+            vm.runInContext(methods(battleScript, 'AudioManager._dangerBgs = null;', '//============================================================================='), context);
         }
         vm.runInContext(methods(preloadScript, 'function AudioCache()', 'Aetherflow.Preload.DataManager_onLoad = '), context);
         context.Yanfly = {Core: {}};
@@ -999,6 +1002,58 @@ test('the neutral ending stops the ambulance loop at the end of its fade', () =>
     assert.equal(buffer.isPlaying(), false);
     assert.equal(AudioManager._bgsBuffer, null);
     assert.equal(AudioManager._cache.get(request.url), null);
+});
+
+test('healing OMORI cancels a pending battle heartbeat and releases a playing one after fading', () => {
+    const {context, AudioManager, audio, requests, decoding, pcm, ResourceHandler, scheduled} = audioEngine();
+    context.Sprite.prototype.update = function () {};
+    context.Sprite_BattleLowHpOverlay = class {};
+    context.BattleManager = {_showLowHpOverlay: true};
+    context.$gameSwitches = {value: () => false};
+    vm.runInContext(methods(battleScript, 'Sprite_BattleLowHpOverlay.prototype.update =', '//============================================================================='), context);
+    const overlay = new context.Sprite_BattleLowHpOverlay();
+    const actor = {_oldHp: null, hp: 15, mhp: 100, hpRate() { return this.hp / this.mhp; }};
+    Object.assign(overlay, {_actor: actor, _originalBGM: AudioManager.makeEmptyAudioObject(), _activeOpacity: -60,
+        _opacityChange: 0, _opacitySide: 0});
+
+    overlay.update();
+    const heartbeat = requests[0];
+    assert.equal(heartbeat.url, 'audio/bgs/boss_something_heartbeat.ogg');
+    heartbeat.respond(200);
+    const obsolete = AudioManager._dangerBgsBuffer;
+    actor.hp = 80;
+    overlay.update();
+    assert.equal(heartbeat.aborted, true);
+    decoding.shift().done(pcm);
+    assert.equal(obsolete.isPlaying(), false);
+    assert.equal(AudioManager._dangerBgsBuffer, null);
+
+    actor.hp = 15;
+    overlay.update();
+    requests[1].respond(404);
+    assert.equal(scheduled.length, 1);
+    actor.hp = 0; // The stock overlay replaces the heartbeat with the flatline.
+    overlay.update();
+    assert.equal(scheduled.length, 0);
+    assert.equal(requests[2].url, 'audio/bgs/%5Bsfx%5Dbattle_flatline.ogg');
+    assert.equal(ResourceHandler.exists(), false);
+
+    actor.hp = 15;
+    overlay.update();
+    requests[3].respond(200);
+    decoding.shift().done(pcm);
+    const playing = AudioManager._dangerBgsBuffer;
+    const source = playing._sourceNode;
+    const stopTimes = [];
+    source.stop = time => stopTimes.push(time);
+    playing._gainNode = {gain: {setValueAtTime() {}, linearRampToValueAtTime() {}}};
+    audio.currentTime = 20;
+    actor.hp = 80;
+    overlay.update();
+    assert.deepEqual(stopTimes, [21]);
+    source.onended();
+    assert.equal(playing.isPlaying(), false);
+    assert.equal(AudioManager._dangerBgsBuffer, null);
 });
 
 test('a faded ambience keeps a required preload while a discarded ME resumes the current music', () => {

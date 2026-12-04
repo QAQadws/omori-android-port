@@ -269,6 +269,32 @@
         };
     }
 
+    function captureMapSession() {
+        const restoreGame = captureSession();
+        const frameCount = Graphics.frameCount;
+        const playtime = Playtime_Manager.accumulator;
+        const dataMap = window.$dataMap;
+        const tiled = DataManager._tempTiledData;
+        const tiledLoaded = DataManager._tiledLoaded;
+        const mapLoader = DataManager._mapLoader;
+        const stack = SceneManager._stack.slice();
+        const previousClass = SceneManager._previousClass;
+        const controls = EXA.FC;
+        const {followerControl, followerControlId, followerStop, followerCollision} = controls;
+        return () => {
+            restoreGame();
+            Graphics.frameCount = frameCount;
+            Playtime_Manager.accumulator = playtime;
+            window.$dataMap = dataMap;
+            DataManager._tempTiledData = tiled;
+            DataManager._tiledLoaded = tiledLoaded;
+            DataManager._mapLoader = mapLoader;
+            SceneManager._stack = stack;
+            SceneManager._previousClass = previousClass;
+            Object.assign(controls, {followerControl, followerControlId, followerStop, followerCollision});
+        };
+    }
+
     function discardFailedMap(manager, scene, previousImages) {
         // A partly initialized map cannot safely execute its normal terminate hook.
         if (window.OmoriAndroid) OmoriAndroid.cancelMapLoad(scene);
@@ -285,11 +311,10 @@
         checkpoint = undefined;
         console.warn('Could not resume the Hangman checkpoint', error);
         discardMapAudio(failed.previousAudio);
-        if (failed.scene && manager._scene === failed.scene) {
-            discardFailedMap(manager, failed.scene, failed.previousImages);
+        if (failed.target && manager._scene === failed.target) {
+            discardFailedMap(manager, failed.target, failed.previousImages);
         }
         failed.restore();
-        Graphics.frameCount = failed.frameCount;
         AudioManager.stopAll();
         manager.goto(Scene_OmoriTitleScreen);
     }
@@ -318,7 +343,7 @@
 
     function activeSaveMap(scene) {
         if (!scene || SceneManager._scene !== scene) return;
-        if (checkpoint && checkpoint.scene === scene) return checkpoint;
+        if (checkpoint && checkpoint.target === scene) return checkpoint;
         if (ordinaryLoad && ordinaryLoad.target === scene) return ordinaryLoad;
     }
 
@@ -341,30 +366,11 @@
     function installOrdinaryLoad() {
         const load = Scene_OmoriFile.prototype.loadGame;
         Scene_OmoriFile.prototype.loadGame = function () {
-            const restoreSession = captureSession();
-            const frameCount = Graphics.frameCount;
-            const playtime = Playtime_Manager.accumulator;
-            const dataMap = $dataMap;
-            const tiled = DataManager._tempTiledData;
-            const tiledLoaded = DataManager._tiledLoaded;
-            const mapLoader = DataManager._mapLoader;
-            const stack = SceneManager._stack.slice();
-            const previousClass = SceneManager._previousClass;
-            const controls = EXA.FC;
-            const {followerControl, followerControlId, followerStop, followerCollision} = controls;
+            const restoreSession = captureMapSession();
             const bgm = AudioManager.saveBgm();
             const bgs = AudioManager.saveBgs();
             const restore = () => {
                 restoreSession();
-                Graphics.frameCount = frameCount;
-                Playtime_Manager.accumulator = playtime;
-                $dataMap = dataMap;
-                DataManager._tempTiledData = tiled;
-                DataManager._tiledLoaded = tiledLoaded;
-                DataManager._mapLoader = mapLoader;
-                SceneManager._stack = stack;
-                SceneManager._previousClass = previousClass;
-                Object.assign(controls, {followerControl, followerControlId, followerStop, followerCollision});
                 AudioManager.replayBgm(bgm);
                 AudioManager.replayBgs(bgs);
             };
@@ -376,7 +382,7 @@
                 if (this._loadSuccess) {
                     pending.target = SceneManager._nextScene;
                     ordinaryLoad = pending;
-                }
+                } else restoreSession();
             } catch (error) {
                 restoreFileScene(SceneManager, pending, error);
             }
@@ -416,8 +422,7 @@
         return preview;
     }
 
-    function hasNewerOrdinarySave() {
-        const fingerprint = checkpointFingerprint();
+    function hasNewerOrdinarySave(fingerprint) {
         if (!fingerprint) return false;
         // Only a manual save written while this exact checkpoint was present supersedes it.
         // Legacy saves without this reference have no trustworthy relative order.
@@ -438,14 +443,19 @@
     }
 
     function resumeHangmanCheckpoint(boot) {
-        if (!StorageManager.exists(44) || hasNewerOrdinarySave()) return;
-        const restore = captureSession();
+        if (!StorageManager.exists(44)) return;
+        const fingerprint = checkpointFingerprint();
+        if (!fingerprint || hasNewerOrdinarySave(fingerprint)) return;
+        const restore = captureMapSession();
         const frameCount = Graphics.frameCount;
         const previousImages = capturePendingBitmaps();
         const previousAudio = capturePendingAudio();
-        if (!DataManager.loadGame(44)) return;
+        if (!DataManager.loadGame(44)) {
+            restore();
+            return;
+        }
 
-        checkpoint = {restore, frameCount, scene: null, previousImages, previousAudio};
+        checkpoint = {restore, target: null, fingerprint, previousImages, previousAudio};
         try {
             boot.fadeOutAll();
             if ($gameSystem.versionId() !== $dataSystem.versionId) {
@@ -455,14 +465,19 @@
             Graphics.frameCount = $gameSystem._framesOnSave || frameCount;
             $gameSystem._playtime = savedPlaytime($gameSystem);
             SceneManager.goto(Scene_Map);
-            checkpoint.scene = SceneManager._nextScene;
+            checkpoint.target = SceneManager._nextScene;
             boot._loadSuccess = true;
         } catch (error) {
             abandonCheckpoint(SceneManager, error);
         }
     }
 
-    function consumeHangmanCheckpoint() {
+    function consumeHangmanCheckpoint(fingerprint) {
+        // A backup restore or a new visit can replace the slot while this scene is loading.
+        if (!StorageManager.exists(44)) return;
+        const current = checkpointFingerprint();
+        if (!current) throw new Error('Could not identify the pending Hangman checkpoint');
+        if (current !== fingerprint) return;
         let removalError;
         try {
             StorageManager.remove(44);
@@ -531,20 +546,26 @@
             }
             return catchException.call(this, error);
         };
-        const updateMap = Scene_Map.prototype.update;
-        Scene_Map.prototype.update = function () {
-            updateMap.call(this);
-            const load = activeSaveMap(this);
-            if (!load || !SceneManager.isFocus()) return;
-            // Restored interpreters first resume their events here, after Scene_Map.start().
-            load.updated = true;
+        const updateScene = SceneManager.updateScene;
+        SceneManager.updateScene = function () {
+            updateScene.call(this);
+            const load = activeSaveMap(this._scene);
+            if (load && this.isCurrentSceneStarted() && this.isFocus()) load.updated = true;
         };
         const changeScene = SceneManager.changeScene;
         SceneManager.changeScene = function () {
             const load = activeSaveMap(this._scene);
-            changeScene.call(this);
-            // A restored event can finish a transition before the next frame is drawn.
-            if (load && load === ordinaryLoad && this._scene !== load.target) ordinaryLoad = undefined;
+            const next = this._nextScene;
+            try {
+                return changeScene.call(this);
+            } finally {
+                // A saved event can transfer or enter battle before its first frame is presented.
+                // MV changes _scene before create(), including when the destination throws.
+                if (load && next && this._scene === next && next !== load.target) {
+                    load.target = next;
+                    load.updated = false;
+                }
+            }
         };
         const render = Graphics.render;
         Graphics.render = function (stage) {
@@ -555,7 +576,7 @@
                 return;
             }
             const load = activeSaveMap(stage);
-            if (!load || !load.updated || !this._rendered ||
+            if (!load || !load.updated || !this._rendered || (SceneManager._nextScene && SceneManager._nextScene !== stage) ||
                 !SceneManager.isFocus() || (window.OmoriControls && OmoriControls.isEditing())) return;
             // OMORI marks the frame rendered even when Pixi skips a lost WebGL context.
             const gl = this._renderer && this._renderer.gl;
@@ -565,7 +586,7 @@
                 return;
             }
             try {
-                consumeHangmanCheckpoint();
+                consumeHangmanCheckpoint(load.fingerprint);
                 // Clock time spent booting or loading the map is not resumed playtime.
                 Playtime_Manager.clear();
                 checkpoint = undefined;

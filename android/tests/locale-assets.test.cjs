@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const {createHash} = require('node:crypto');
 const {stageEnglishAssets} = require('../locale-assets.cjs');
 const {verifyEnglishSource} = require('../steam-locale-integrity.cjs');
+const {transform} = require('../port/transform.cjs');
 
 test('staged dialogue expands speaker macros in the selected language and preserves other plugin settings', t => {
     const project = path.resolve(__dirname, '../..');
@@ -157,7 +158,8 @@ test('the English pizza note draws the words from its matching atlas', t => {
     for (const sub of ['game/data', 'game/js/plugins', 'src/data', 'src/img/atlases']) {
         fs.mkdirSync(path.join(dir, sub), {recursive: true});
     }
-    fs.copyFileSync(path.join(__dirname, '../..', pizza), path.join(game, pizza));
+    const runningPlugin = fs.readFileSync(path.join(__dirname, '../..', pizza), 'utf8');
+    fs.writeFileSync(path.join(game, pizza), transform(pizza, runningPlugin));
     const baseFrames = {'shared': {atlasName: 'other'}, 'PIZZA-19968': {atlasName: 'MN_PizzaItems'}};
     const enFrames = {'PIZZA-The': {atlasName: 'MN_PizzaItems'}};
     fs.writeFileSync(path.join(game, 'data/Atlas.yaml'), JSON.stringify({source: baseFrames}));
@@ -183,4 +185,44 @@ test('the English pizza note draws the words from its matching atlas', t => {
     assert.equal(note, 'Find The Blue Door And No Fence');
     context.Window_PizzaDeliveryNote.prototype.refresh.call({contents: {clear() {}, blt() {}}}, note);
     assert.deepEqual(pictures, ['PIZZA-Background', ...note.split(' ').map(word => 'PIZZA-' + word)]);
+
+    // A second delivery can choose the same house during the same play session.
+    context.$gameSystem._chosenHouses.length = 0;
+    assert.equal(new context.Game_Interpreter().generateHouse(1), note);
+    assert.deepEqual(hints.houseHints[1], ['Blue Door', 'No Fence']);
+});
+
+test('the pizza note draws only after both images are ready and ignores premature confirmation', () => {
+    const plugin = 'js/plugins/YIN - Minigame - PizzaDelivery.js';
+    const types = ['Game_Interpreter', 'Game_System', 'Window_Base', 'Scene_Map', 'Game_Player', 'Game_Character'];
+    const context = Object.fromEntries(types.map(name => [name, function () {}]));
+    const draw = [];
+    let paperReady = false, atlasReady = false, closed = false;
+    context.Window_Base.prototype.initialize = function () {
+        this.contents = {clear() {}, blt(bitmap) { draw.push(bitmap.name); }};
+    };
+    context.Window_Base.prototype.update = () => {};
+    context.Graphics = {boxWidth: 652, boxHeight: 489};
+    context.Input = {isTriggered: () => true};
+    context.ImageManager = {
+        loadAtlas() { return {isReady: () => atlasReady}; },
+        loadPicture(name) { return {name, width: 32, height: 16, isReady: () => paperReady}; }
+    };
+    const source = fs.readFileSync(path.join(__dirname, '../..', plugin), 'utf8');
+    vm.runInNewContext(transform(plugin, source), context);
+
+    const note = new context.Window_PizzaDeliveryNote('请');
+    note.closeNote = () => { closed = true; };
+    note.update();
+    paperReady = true;
+    note.update();
+    assert.deepEqual(draw, []);
+    assert.equal(closed, false);
+
+    atlasReady = true;
+    note.update();
+    assert.deepEqual(draw, ['PIZZA-Background', 'PIZZA-' + '请'.charCodeAt(0)]);
+    assert.equal(closed, false);
+    note.update();
+    assert.equal(closed, true);
 });
