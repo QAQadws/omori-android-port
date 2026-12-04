@@ -87,6 +87,7 @@ test('resource errors keep Retry reachable in compact landscape, even with a lon
         .replace('static _updateErrorPrinter()', 'Graphics._updateErrorPrinter = function()');
     await evaluate(`window.Graphics = {_width:640,_height:480,startLoading(){}, _applyCanvasFilter(){},_clearUpperCanvas(){}};
         window.retries = 0;
+        window.OmoriLocale = {current: () => window.retryLanguage};
         window.ResourceHandler = {retry(){retries++; Graphics.eraseLoadingError();}};
         // The engine normally consumes touches whose start is inside the game canvas.
         document.addEventListener('touchstart', event => {
@@ -104,7 +105,9 @@ test('resource errors keep Retry reachable in compact landscape, even with a lon
         [320, 145, pathName]
     ].entries()) {
         await resize(width, height);
-        await evaluate(`Graphics._realScale = Math.min(innerWidth/Graphics._width,innerHeight/Graphics._height);
+        const chinese = index !== 0;
+        await evaluate(`window.retryLanguage = ${chinese ? '"sc"' : '"en"'};
+            Graphics._realScale = Math.min(innerWidth/Graphics._width,innerHeight/Graphics._height);
             if (!Graphics._errorPrinter) Graphics._createErrorPrinter();
             Graphics._updateErrorPrinter();
             Graphics.printLoadingError(${JSON.stringify(name)});`);
@@ -114,12 +117,15 @@ test('resource errors keep Retry reachable in compact landscape, even with a lon
             const r = button.getBoundingClientRect();
             return {visible: r.top >= visualViewport.offsetTop && r.bottom <= visualViewport.height + visualViewport.offsetTop,
                 hit: document.elementFromPoint(r.x+r.width/2,r.y+r.height/2) === button,
-                height:r.height, scrollable:details.scrollHeight > details.clientHeight, message:details.innerText};
+                height:r.height, scrollable:details.scrollHeight > details.clientHeight, message:details.innerText,
+                title:details.querySelector('strong').textContent, retry:button.textContent};
         })()`);
         assert.equal(geometry.visible, true);
         assert.equal(geometry.hit, true);
         assert.ok(geometry.height >= 44);
-        assert.ok(geometry.message.includes('Failed to load: ' + name));
+        assert.ok(geometry.message.includes((chinese ? '无法加载：' : 'Failed to load: ') + name));
+        assert.equal(geometry.title, chinese ? '加载失败' : 'Loading Error');
+        assert.equal(geometry.retry, chinese ? '重试' : 'Retry');
         if (name === pathName) {
             assert.equal(geometry.scrollable, true);
             await drag('.android-loading-error-details', 0, -24);

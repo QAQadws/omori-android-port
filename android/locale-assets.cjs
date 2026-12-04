@@ -136,7 +136,7 @@ function stageEnglishAssets({game, files, source}) {
     if (source) {
         const pluginList = 'js/plugins.js';
         const activeList = path.join(game, pluginList), editionList = path.join(source, pluginList);
-        if (fs.existsSync(activeList) && fs.existsSync(editionList)) {
+        if (files.has(pluginList) && fs.existsSync(editionList)) {
             const active = fs.readFileSync(activeList, 'utf8');
             const localized = englishSpeakerMacros(active, fs.readFileSync(editionList, 'utf8'));
             if (localized !== active) write(pluginList, localized);
@@ -147,11 +147,14 @@ function stageEnglishAssets({game, files, source}) {
                 if (!allowed.has(ext)) continue;
                 const relative = path.relative(source, full).split(path.sep).join('/');
                 const base = path.join(game, relative);
+                // The previous build may still have a shared file which expires when
+                // prepare-game cleans its output. Only this build's index can share it.
+                const hasBase = files.has(relative);
                 if (ext === '.yaml') {
                     const yaml = require('../js/libs/js-yaml-master');
                     const text = JSON.stringify(yaml.safeLoad(fs.readFileSync(full, 'utf8')) ?? null);
-                    if (!fs.existsSync(base) || text !== fs.readFileSync(base, 'utf8')) write(relative, text);
-                } else if (!identical(full, base)) {
+                    if (!hasBase || text !== fs.readFileSync(base, 'utf8')) write(relative, text);
+                } else if (!hasBase || !identical(full, base)) {
                     const target = output(relative);
                     if (!identical(full, target)) fs.copyFileSync(full, target);
                 }
@@ -160,7 +163,7 @@ function stageEnglishAssets({game, files, source}) {
         for (const table of [...Object.keys(databaseText), 'System']) {
             const relative = 'data/' + table + '.json';
             const en = path.join(source, relative), shared = path.join(game, relative);
-            if (!fs.existsSync(en) || !fs.existsSync(shared)) continue;
+            if (!files.has(relative) || !fs.existsSync(en)) continue;
             const base = JSON.parse(fs.readFileSync(shared, 'utf8'));
             const before = JSON.stringify(base);
             const merged = mergeDatabase(table, base, JSON.parse(fs.readFileSync(en, 'utf8')));
@@ -168,7 +171,7 @@ function stageEnglishAssets({game, files, source}) {
             if (before !== after) write(relative, after);
         }
         const metadata = path.join(source, 'data/Atlas.yaml');
-        if (fs.existsSync(metadata) && files.has('locale/en/img/atlases/MN_PizzaItems.png')) {
+        if (files.has('data/Atlas.yaml') && fs.existsSync(metadata) && files.has('locale/en/img/atlases/MN_PizzaItems.png')) {
             const shared = JSON.parse(fs.readFileSync(path.join(game, 'data/Atlas.yaml'), 'utf8'));
             const english = require('../js/libs/js-yaml-master').safeLoad(fs.readFileSync(metadata, 'utf8'));
             // The pizza sheet contains English word sprites in this release and
@@ -194,13 +197,18 @@ function stageEnglishAssets({game, files, source}) {
         files.has('locale/en/fonts/' + name) || files.has('fonts/' + name));
     if (font) {
         const css = fs.readFileSync(path.join(game, 'fonts/gamefont.css'), 'utf8');
+        // All three shipped OMORI English faces have the same Unicode cmap. In
+        // particular they draw € and curly quotes, but lack é, — and … .
+        const englishGlyphs = 'U+0020-007E, U+00A2-00A3, U+00AC, U+00B1, U+2013, U+2018-2019, U+201C-201D, U+20AC';
+        const otherGlyphs = 'U+0000-001F, U+007F-00A1, U+00A4-00AB, U+00AD-00B0, U+00B2-2012, ' +
+            'U+2014-2017, U+201A-201B, U+201E-20AB, U+20AD-10FFFF';
         const fallback = css.replace(/@font-face\s*\{[^}]+\}/gi, face => {
             if (!/font-family\s*:\s*['"]?GameFont['"]?\s*;/i.test(face)) return face;
             return face.replace(/unicode-range\s*:[^;}]+;?/ig, '')
-                .replace(/\}$/, ' unicode-range: U+0250-1FFF, U+2070-10FFFF; }');
+                .replace(/\}$/, ' unicode-range: ' + otherGlyphs + '; }');
         });
         write('fonts/gamefont.css', fallback + '\n@font-face { font-family: GameFont; src: url("' + font +
-            '"); unicode-range: U+0000-024F, U+2000-206F; }\n');
+            '"); unicode-range: ' + englishGlyphs + '; }\n');
     }
     stageEnglishBattle({game, source, write});
     return paths;

@@ -187,6 +187,7 @@ function adaptLoadingError(source) {
     if (start < 0 || end < 0) throw new Error('Android port could not locate the loading error dialog');
     source = source.slice(0, start) + `Graphics.printLoadingError = function(url) {
     if (!this._errorPrinter || this._errorShowed) return;
+    const chinese = window.OmoriLocale && OmoriLocale.current() === 'sc';
     const printer = this._errorPrinter;
     printer.classList.add('android-loading-error');
     printer.textContent = '';
@@ -203,16 +204,16 @@ function adaptLoadingError(source) {
     details.addEventListener('mousedown', stopGameInput);
     details.addEventListener('touchstart', stopGameInput, {passive: true});
     const title = document.createElement('strong');
-    title.textContent = 'Loading Error';
+    title.textContent = chinese ? '加载失败' : 'Loading Error';
     const resource = document.createElement('span');
-    resource.textContent = 'Failed to load: ' + url;
+    resource.textContent = (chinese ? '无法加载：' : 'Failed to load: ') + url;
     details.appendChild(title);
     details.appendChild(resource);
     panel.appendChild(details);
 
     const button = document.createElement('button');
     button.type = 'button';
-    button.textContent = 'Retry';
+    button.textContent = chinese ? '重试' : 'Retry';
     const retry = function(event) {
         event.preventDefault();
         event.stopPropagation();
@@ -305,6 +306,43 @@ exports.transform = function transform(relativePath, source) {
         return;
     }
     if (Input.isTriggered("ok")) {`);
+    }
+    if (relativePath === 'js/plugins/Omori Name Input.js') {
+        source = replaceRequired(source, 'function(name = "", max = 7, wait = true) {',
+            'function(name = "", max = LanguageManager.getMessageData("XX_BLUE.Omori_Name_Input").max_chars || 7, wait = true) {');
+        source = replaceRequired(source, '        case "{confirm}":', `        case "{systemKeyboard}":
+        case "{systemKeyboardSc}": {
+          const name = this._nameWindow;
+          const value = window.prompt('omori-name-input:' + name._maxCharacters, name.name());
+          if (value !== null) name.clearName(value);
+          break;
+        }
+        case "{confirm}":`);
+        const labels = 'VirtualKeyboard["{confirm}"] = "OK"';
+        return replaceRequired(source, labels, `// The bundled game has no candidate dictionary for the phonetic keyboard.
+// Keep gamepad entry for Latin text and use Android's IME for composed names.
+VirtualKeyboard.SC = {
+  default: VirtualKeyboard.EN.default.slice(),
+  shift: VirtualKeyboard.EN.shift.slice()
+};
+for (const layout of ['default', 'shift']) {
+  VirtualKeyboard.EN[layout][3] += ' {systemKeyboard}';
+  VirtualKeyboard.SC[layout][3] += ' {systemKeyboardSc}';
+}
+VirtualKeyboard['{systemKeyboard}'] = 'IME';
+VirtualKeyboard['{systemKeyboardSc}'] = '输入';
+` + labels);
+    }
+    if (relativePath === 'js/plugins/YIN - Minigame - SpaceInvaders.js') {
+        // One mask keeps the playfield clipped throughout the arcade run.
+        const newline = source.includes('\r\n') ? '\r\n' : '\n';
+        const createMask = `            this._pressKey = new Sprite();
+            this._pressKey.bitmap = ImageManager.loadPicture("INVADER-Boundary");
+            this.addChild(this._pressKey);`;
+        const retainMask = `            if (!this._pressKey || this._pressKey.parent !== this) {
+${createMask.replace(/^/gm, '    ')}
+            }`;
+        return replaceRequired(source, createMask.replace(/\n/g, newline), retainMask.replace(/\n/g, newline));
     }
     if (relativePath === 'js/libs/pixi-picture.js') {
         return replaceRequired(source, 'var frame = sprite.texture.frame;',

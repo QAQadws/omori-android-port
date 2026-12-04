@@ -67,6 +67,14 @@ test('English packaging preserves dialogue and supplies all menu fields used by 
     assert.ok(system.InputIcons.gamepadBlack24.rects[6].down.width);
     assert.match(tables['01_cutscenes_neighbors.yaml'].message_0.text, /playground/);
     assert.ok(tables['dreamworld_extras_dinosdig.yaml'].message_53.text);
+    const book = tables['Bestiary.yaml'].Information;
+    const yaml = require('../../js/libs/js-yaml-master');
+    const englishBook = yaml.safeLoad(fs.readFileSync(path.join(project, 'languages/en/Bestiary.yaml'), 'utf8')).Information;
+    assert.deepEqual(Object.keys(book), Object.keys(englishBook));
+    assert.deepEqual(book[881], englishBook[881]);
+    assert.equal(book[881].name, 'SLICE, SESAME, & SOURDOUGH');
+    const summon = require('../../data/Map343.json').events[1].pages[1].list;
+    assert.ok(summon.some(command => command.code === 355 && command.parameters[0] === '$gameParty.addDefeatedEnemy(881);'));
 });
 
 test('an optional English edition wins on translated fields and retains Chinese-only content and complete choice arrays', t => {

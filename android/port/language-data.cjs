@@ -77,7 +77,14 @@ function stageEnglishText(project, writeEnglish, englishLanguageDir) {
             // Only this legacy interface file contains Japanese placeholders, including
             // labels composed entirely of Han characters. Real English entries win.
             const placeholder = name === 'XX_BLUE.yaml' ? /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}]/u : null;
-            data = overlay(data, readYaml(path.join(folders[i], name)), placeholder);
+            const edition = readYaml(path.join(folders[i], name));
+            // Both entries describe the bread children. The English book uses
+            // the group illustration (881), the Chinese book uses Slice (113).
+            if (name === 'Bestiary.yaml' && data?.Information?.[113] &&
+                edition?.Information?.[881] && !edition.Information[113]) {
+                delete data.Information[113];
+            }
+            data = overlay(data, edition, placeholder);
         }
         writeEnglish(name, data ?? null);
     }
@@ -120,6 +127,28 @@ function adaptGameLanguage(relativePath, source) {
     // keep the next glyph. Both occur in English mode when a string falls back.
     const char = 'textState && textState.text && textState.text[textState.index]';
     const changes = {
+        'data/Map328.json': [
+            // The other exits on the same moving train use the correct command and message.
+            ['"ShowMessage_dw_flavor_text.message_669"', '"ShowMessage dw_flavor_text.message_669"']
+        ],
+        'js/rpg_objects.js': [
+            // Return false at the interpreter command boundary: pluginCommand's
+            // return value is discarded by MV. Keep a parallel event on its line
+            // while another interpreter owns the shared message window.
+            ['Game_Interpreter.prototype.command356 = function() {', [
+                'Game_Interpreter.prototype.command356 = function() {',
+                '    if (/^(?:ShowMessage|ShowChoices)(?: |$)/.test(this._params[0]) && $gameMessage.isBusy()) return false;'
+            ].join('\n')]
+        ],
+        'js/plugins/Text_Language_Processor.js': [
+            // Paired messages pass the command argument as a string. The choice
+            // window requires a numeric -1 to disable cancel.
+            ['var cancelType = cancel;', 'var cancelType = cancel === undefined ? -1 : Number(cancel);']
+        ],
+        'js/plugins/Omori Name Input.js': [
+            ['entry.toLowerCase() === LanguageManager.getMessageData("XX_BLUE.OMOCAT").text)',
+                'entry.toLowerCase() === LanguageManager.getMessageData("XX_BLUE.OMOCAT").text.toLowerCase())']
+        ],
         'js/plugins/Omori BlackLetterMap.js': [
             ['? data.name : "???"', '? (' + select('LanguageManager.getMessageData("XX_BLUE.Blackletter_Map_Regions")[data.nameSwitchId] || data.name', 'data.name') + ') : "???"']
         ],
@@ -162,6 +191,9 @@ function adaptGameLanguage(relativePath, source) {
             ['"오렌지 오아시스","橙子绿"', '"오렌지 오아시스","橙子绿洲"'],
             ["let myLanguageIndex = ['en', 'jp', 'kr', 'sc'].indexOf(LanguageManager.defaultLanguage());",
                 "if (type === 'location' && name === '橙子绿') name = '橙子绿洲';\n\t\tlet myLanguageIndex = ['en', 'jp', 'kr', 'sc'].indexOf(LanguageManager.defaultLanguage());"],
+            [`(spaceRequired ? ' ' : '') + "没有足够的活力了！"`,
+                select('" does not have enough JUICE!"', `(spaceRequired ? ' ' : '') + "没有足够的活力了！"`)],
+            ['stateMsg = " 眼前一黑！";', 'stateMsg = ' + select('" blacked out!"', '" 眼前一黑！"') + ';'],
             ['target.name() + targetSp + "无法变得更害怕了！\\r\\n"',
                 'tname + ' + select('" cannot be more AFRAID!\\r\\n"', '"无法变得更害怕了！\\r\\n"')],
             ['`${tname}无法变得${em}`', select("`${tname} can't get ${em}`", '`${tname}无法变得${em}`')],

@@ -119,7 +119,12 @@ test('English overrides include different media and visible database fields from
         fs.mkdirSync(path.dirname(target), {recursive: true});
         fs.writeFileSync(target, typeof value === 'string' ? value : JSON.stringify(value));
     }
-    for (const tree of [game, source]) write(tree, 'movies/shared.webm', 'shared');
+    for (const tree of [game, source]) {
+        write(tree, 'movies/shared.webm', 'shared');
+        // These two identical files left the shared tree since the previous build.
+        write(tree, 'movies/now-english-only.webm', 'old shared recording');
+        write(tree, 'img/atlases/now-english-only.yaml', '{"frames":[]}');
+    }
     write(game, 'movies/credits.webm', '中文');
     write(source, 'movies/credits.webm', 'English');
     write(source, 'img/pictures/English only%.png', 'image');
@@ -133,18 +138,33 @@ test('English overrides include different media and visible database fields from
     write(game, 'data/System.json', {locale: 'zh_CN', switches: ['游戏开关'], versionId: 5});
     write(source, 'data/System.json', {locale: 'en_US', switches: ['English debug name'], versionId: 2});
     write(game, 'fonts/gamefont.css', '@font-face { font-family: GameFont; src: url("Chinese.ttf"); }');
-    const files = new Set(['fonts/OMORI_GAME_en.ttf']);
+    const files = new Set(['movies/shared.webm', 'movies/credits.webm', 'data/Items.json',
+        'data/System.json', 'fonts/gamefont.css', 'fonts/OMORI_GAME_en.ttf']);
     const result = stageEnglishAssets({game, source, files});
     assert.deepEqual(result.sort(), ['data/Items.json', 'data/System.json', 'fonts/gamefont.css',
-        'img/pictures/English only%.png', 'movies/credits.webm']);
+        'img/atlases/now-english-only.yaml', 'img/pictures/English only%.png', 'movies/credits.webm',
+        'movies/now-english-only.webm']);
     const variant = relative => fs.readFileSync(path.join(game, 'locale/en', relative), 'utf8');
     assert.deepEqual(JSON.parse(variant('data/Items.json')), [null,
         {...base[1], name: 'Item', description: 'Help', note: '<Hook: 42>\n<BlackLetterClue: Clue>'}, base[2]]);
     assert.deepEqual(JSON.parse(variant('data/System.json')), {locale: 'en_US', switches: ['游戏开关'], versionId: 5});
     assert.equal(variant('movies/credits.webm'), 'English');
+    assert.equal(variant('movies/now-english-only.webm'), 'old shared recording');
+    assert.deepEqual(JSON.parse(variant('img/atlases/now-english-only.yaml')), {frames: []});
     assert.match(variant('fonts/gamefont.css'), /Chinese\.ttf/);
     assert.match(variant('fonts/gamefont.css'), /OMORI_GAME_en\.ttf/);
-    assert.match(variant('fonts/gamefont.css'), /U\+0250-1FFF, U\+2070-10FFFF/);
+    const css = variant('fonts/gamefont.css');
+    const ranges = [...css.matchAll(/src: url\("([^"]+)"\);\s*unicode-range: ([^;]+);/g)].flatMap(([, font, ranges]) =>
+        ranges.split(', ').map(range => {
+            const [first, last = first] = range.slice(2).split('-').map(hex => parseInt(hex, 16));
+            return {first, last, font};
+        })).sort((a, b) => a.first - b.first);
+    assert.equal(ranges[0].first, 0);
+    assert.equal(ranges.at(-1).last, 0x10ffff);
+    for (let i = 1; i < ranges.length; i++) assert.equal(ranges[i].first, ranges[i - 1].last + 1);
+    const fontFor = char => ranges.find(({first, last}) => first <= char.codePointAt(0) && char.codePointAt(0) <= last).font;
+    for (const char of 'M €–“’') assert.equal(fontFor(char), 'OMORI_GAME_en.ttf', char);
+    for (const char of '简体中文é—…☆') assert.equal(fontFor(char), 'Chinese.ttf', char);
     assert.equal(files.has('locale/en/img/pictures/English only%.png'), true);
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(game, 'data/Items.json'))), base);
 });
@@ -165,7 +185,7 @@ test('the English pizza note draws the words from its matching atlas', t => {
     fs.writeFileSync(path.join(game, 'data/Atlas.yaml'), JSON.stringify({source: baseFrames}));
     fs.writeFileSync(path.join(source, 'data/Atlas.yaml'), JSON.stringify({source: enFrames}));
     fs.writeFileSync(path.join(source, 'img/atlases/MN_PizzaItems.png'), 'sheet');
-    const files = new Set([pizza]);
+    const files = new Set([pizza, 'data/Atlas.yaml']);
     stageEnglishAssets({game, source, files});
     const output = path.join(game, 'locale/en');
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(output, 'data/Atlas.yaml'))).source,

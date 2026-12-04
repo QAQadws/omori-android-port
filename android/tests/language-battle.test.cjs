@@ -158,6 +158,41 @@ test('maximum emotion and stat messages use the active language and preserve bat
     assert.deepEqual(log, [['奥布里的防御无法变得下降了！', 16]]);
 });
 
+test('running out of JUICE and blacking out use the active battle language', () => {
+    const read = file => fs.readFileSync(path.join(game, file), 'utf8');
+    const plugin = 'js/plugins/GTP_OmoriFixes.js';
+    const code = adaptGameLanguage(plugin, read(plugin));
+    const method = name => {
+        const start = code.indexOf('Yanfly.BEC.' + name + ' = function(');
+        return code.slice(start, code.indexOf('\n\t}', start) + 3);
+    };
+    const skill = JSON.parse(read('data/Skills.json'))[35];
+    const cleared = [];
+    const action = {prepare: () => cleared.push('prepared'), isValid: () => false, item: () => skill};
+    const death = JSON.parse(read('data/States.json'))[1];
+    const subject = {mp: 0, name: () => 'OMORI', currentAction: () => action,
+        removeCurrentAction: () => cleared.push('removed'), isActor: () => true,
+        actorId: () => 1, deathStateId: () => 1, result: () => ({addedStateObjects: () => [death]})};
+    assert.ok(skill.mpCost > subject.mp);
+    const context = vm.createContext({Yanfly: {BEC: {}}, LanguageManager: {}, DataManager: {isSkill: item => item === skill}});
+    vm.runInContext('Array.prototype.contains = Array.prototype.includes;\n' +
+        method('BattleManager_processTurn') + '\n' + method('Window_BattleLog_displayAddedStates'), context);
+    for (const [language, noJuice, blackedOut] of [
+        ['sc', 'OMORI 没有足够的活力了！', 'OMORI 眼前一黑！'],
+        ['en', 'OMORI does not have enough JUICE!', 'OMORI blacked out!']
+    ]) {
+        context.LanguageManager._language = language;
+        const messages = [], log = {push: (...args) => messages.push(args)};
+        context.Yanfly.BEC.BattleManager_processTurn.call({_subject: subject, _logWindow: log});
+        assert.deepEqual(messages.splice(0), [['addText', noJuice], ['wait']]);
+        assert.deepEqual(cleared.splice(0), ['prepared', 'removed']);
+
+        context.Yanfly.BEC.Window_BattleLog_displayAddedStates.call(log, subject);
+        assert.deepEqual(messages, [['performCollapse', subject], ['popBaseLine'], ['pushBaseLine'],
+            ['addText', blackedOut], ['waitForEffect']]);
+    }
+});
+
 test('mixed editions keep the shared battle plugins when English assets are absent', () => {
     stageEnglishBattle({game, write: () => assert.fail('No English source')});
     stageEnglishBattle({game, source: path.join(game, 'languages', 'en'), write: () => assert.fail('No English plugins')});

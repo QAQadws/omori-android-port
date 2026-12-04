@@ -1,6 +1,7 @@
 package local.omori.port;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -10,6 +11,8 @@ import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.util.Log;
 import android.util.SparseIntArray;
 import android.view.DisplayCutout;
@@ -22,11 +25,14 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
 import android.webkit.ConsoleMessage;
+import android.webkit.JsPromptResult;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -46,6 +52,7 @@ public final class MainActivity extends Activity {
     private GameWebClient client;
     private GameFiles gameFiles;
     private GameControllerInput controllers;
+    private AlertDialog nameDialog;
     private boolean resumed;
     private String pendingEndingLetter;
 
@@ -94,6 +101,15 @@ public final class MainActivity extends Activity {
             game.setWebViewClient(client);
             game.setWebChromeClient(new WebChromeClient() {
                 @Override
+                public boolean onJsPrompt(WebView view, String url, String message, String defaultValue, JsPromptResult result) {
+                    String prefix = "omori-name-input:";
+                    if (view != game || !GameWebClient.ENTRY.equals(url)
+                            || !message.matches(prefix + "[1-9][0-9]?")) return false;
+                    showNameInput(defaultValue, Integer.parseInt(message.substring(prefix.length())), result);
+                    return true;
+                }
+
+                @Override
                 public boolean onConsoleMessage(ConsoleMessage message) {
                     String line = message.sourceId() + ":" + message.lineNumber() + " " + message.message();
                     if (message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) Log.e("OmoriGame", line);
@@ -114,6 +130,48 @@ public final class MainActivity extends Activity {
             errorView.setGravity(Gravity.CENTER);
             setGameContent(errorView);
         }
+    }
+
+    private void showNameInput(String name, int maxLength, JsPromptResult result) {
+        if (isFinishing() || isDestroyed()) {
+            result.cancel();
+            return;
+        }
+        boolean english = "en".equals(gameFiles.gameLanguage());
+        FrameLayout field = new FrameLayout(this);
+        int padding = Math.round(24 * getResources().getDisplayMetrics().density);
+        field.setPadding(padding, 0, padding, 0);
+        EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PERSON_NAME);
+        input.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        input.setFilters(new InputFilter[] {new InputFilter.LengthFilter(maxLength)});
+        input.setText(name);
+        input.setSelectAllOnFocus(true);
+        field.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(english ? "Enter name" : "输入名字")
+                .setView(field)
+                .setNegativeButton(english ? "Cancel" : "取消", (ignored, which) -> result.cancel())
+                .setPositiveButton(english ? "Apply" : "应用", (ignored, which) -> result.confirm(input.getText().toString()))
+                .setOnCancelListener(ignored -> result.cancel())
+                .create();
+        nameDialog = dialog;
+        dialog.setOnDismissListener(ignored -> nameDialog = null);
+        input.setOnEditorActionListener((view, action, event) -> {
+            boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (action != EditorInfo.IME_ACTION_DONE && !enter) return false;
+            if (event == null || event.getAction() == KeyEvent.ACTION_UP) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            }
+            return true;
+        });
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        input.requestFocus();
+        dialog.show();
     }
 
     private void chooseLetterDestination(String name) {
@@ -310,6 +368,7 @@ public final class MainActivity extends Activity {
     }
 
     private void releaseGame() {
+        if (nameDialog != null) nameDialog.cancel();
         if (controllers != null) {
             controllers.close();
             controllers = null;
