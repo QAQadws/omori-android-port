@@ -121,6 +121,16 @@
 #omori-controls .direction-pad { left: var(--left); pointer-events: auto; }
 #omori-controls .face-pad { right: var(--right); }
 #omori-controls .face-pad, #omori-controls .shoulders, #omori-controls .control-tools { pointer-events: none; }
+/* Reserve the center between ABXY for a resting thumb. The four outer corners
+   remain available for taps on the game behind a customized layout. */
+#omori-controls .face-pad::before {
+    content: "";
+    position: absolute;
+    left: 25%; top: 25%;
+    width: 50%; height: 50%;
+    transform: rotate(45deg);
+    pointer-events: auto;
+}
 #omori-controls [data-layout-id] { opacity: var(--control-opacity); }
 #omori-controls .direction-pad button, #omori-controls .face-pad button {
     position: absolute;

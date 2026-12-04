@@ -45,6 +45,15 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             if (y != 0) suppressedY = y;
             motion = x = y = 0;
         }
+
+        int buttonMask() {
+            int mask = keys | motion;
+            if (x < 0) mask |= 1 << 14;
+            if (x > 0) mask |= 1 << 15;
+            if (y < 0) mask |= 1 << 12;
+            if (y > 0) mask |= 1 << 13;
+            return mask;
+        }
     }
 
     GameControllerInput(WebView game) {
@@ -95,9 +104,10 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         return match;
     }
 
-    private void send(Pad pad) {
+    private void send(Pad pad, int previousButtons) {
         game.evaluateJavascript("window.OmoriGamepad && OmoriGamepad.updateNativePad(" + pad.id + ","
-                + pad.quotedName + "," + (pad.keys | pad.motion) + "," + pad.x + "," + pad.y + ")", null);
+                + pad.quotedName + "," + (pad.keys | pad.motion) + "," + pad.x + "," + pad.y
+                + "," + previousButtons + ")", null);
     }
 
     boolean key(KeyEvent event) {
@@ -111,7 +121,7 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         if (event.getAction() == KeyEvent.ACTION_MULTIPLE ||
                 (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() != 0)) return true;
         Pad current = pad(event);
-        int previous = current.keys | current.motion;
+        int previous = current.buttonMask();
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             current.heldKeys.put(code, bits);
             current.keys |= bits;
@@ -120,7 +130,7 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             current.keys = 0;
             for (int i = 0; i < current.heldKeys.size(); i++) current.keys |= current.heldKeys.valueAt(i);
         }
-        if (previous != (current.keys | current.motion)) send(current);
+        if (previous != current.buttonMask()) send(current, previous);
         return true;
     }
 
@@ -177,8 +187,9 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
         if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
             Pad current = pads.get(event.getDeviceId());
             if (current != null) {
+                int previous = current.buttonMask();
                 current.suspendMotion();
-                send(current);
+                send(current, previous);
             }
             return true;
         }
@@ -208,17 +219,21 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             else current.suppressedY = 0;
             boolean changed = (current.keys | current.motion) != (current.keys | motion)
                     || current.x != x || current.y != y;
+            int previous = current.buttonMask();
             current.motion = motion;
             current.x = x;
             current.y = y;
-            if (changed) send(current);
+            if (changed) send(current, previous);
         }
         return true;
     }
 
     void resend() {
         if (!windowActive) return;
-        for (int i = 0; i < pads.size(); i++) send(pads.valueAt(i));
+        for (int i = 0; i < pads.size(); i++) {
+            Pad pad = pads.valueAt(i);
+            send(pad, pad.buttonMask());
+        }
     }
 
     void setWindowActive(boolean active) {

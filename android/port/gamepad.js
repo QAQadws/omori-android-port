@@ -91,7 +91,7 @@
         recordPresses(pad, pressed & ~pad.suppressed);
     }
 
-    function updateNativePad(deviceId, label, mask, leftX, leftY) {
+    function updateNativePad(deviceId, label, mask, leftX, leftY, previousButtons) {
         if (!focused) return;
         let pad = nativePads.get(deviceId);
         if (!pad) {
@@ -99,6 +99,9 @@
             let index = 2;
             while (slots.has(index)) index += 2;
             pad = makeController(index, label);
+            // Android retains the controller when a language change reloads the page.
+            // Only an edge that actually occurred in this event can start an action.
+            pad.mask = pad.suppressed = previousButtons || 0;
             nativePads.set(deviceId, pad);
         }
         // Android batches stick history as well as keys between MV frames.

@@ -3,75 +3,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
+const {openChromium, browserTestOptions} = require('./helpers/chromium.cjs');
 const {pathToFileURL} = require('node:url');
 const {setTimeout: wait} = require('node:timers/promises');
 const {transform} = require('../port/transform.cjs');
 
-const browserPath = [
-    process.env.OMORI_TEST_BROWSER,
-    'C:/Program Files/Google/Chrome/Application/chrome.exe',
-    'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
-    '/usr/bin/chromium', '/usr/bin/google-chrome',
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
-].find(candidate => candidate && fs.existsSync(candidate));
 const fixture = pathToFileURL(path.join(__dirname, 'touch-layout.html')).href;
 
 // A fresh Chromium profile gives this test genuine pointer capture, range inputs and localStorage.
 async function openFixture(t, preload) {
-    const tmp = fs.realpathSync(os.tmpdir());
-    const profile = fs.mkdtempSync(path.join(tmp, 'omori-touch-layout-'));
-    const browser = spawn(browserPath, ['--headless=new', '--disable-gpu', '--disable-extensions',
-        '--no-first-run', '--no-default-browser-check', '--remote-debugging-port=0',
-        '--user-data-dir=' + profile, fixture], {windowsHide: true, stdio: 'ignore'});
-    const exit = new Promise(resolve => browser.once('exit', resolve));
-    let socket;
-    t.after(async () => {
-        if (socket?.readyState === WebSocket.OPEN) {
-            socket.send(JSON.stringify({id: 0, method: 'Browser.close'}));
-            await Promise.race([exit, wait(1500)]);
-            socket.close();
-        }
-        if (browser.exitCode === null && browser.signalCode === null) {
-            browser.kill();
-            await exit;
-        }
-        if (path.dirname(fs.realpathSync(profile)) === tmp) {
-            fs.rmSync(profile, {recursive: true, force: true, maxRetries: 4, retryDelay: 150});
-        }
-    });
-    const address = path.join(profile, 'DevToolsActivePort');
-    for (let i = 0; i < 150 && !fs.existsSync(address) && browser.exitCode === null; i++) await wait(60);
-    const port = fs.readFileSync(address, 'utf8').split(/\r?\n/)[0];
-    const tabs = await fetch('http://127.0.0.1:' + port + '/json/list').then(r => r.json());
-    socket = new WebSocket(tabs.find(tab => tab.url === fixture).webSocketDebuggerUrl);
-    await new Promise((resolve, reject) => {
-        socket.onopen = resolve;
-        socket.onerror = reject;
-    });
-    const pending = new Map();
-    let id = 0;
-    socket.onmessage = ({data}) => {
-        const reply = JSON.parse(data);
-        if (!pending.has(reply.id)) return;
-        const {resolve, reject} = pending.get(reply.id);
-        pending.delete(reply.id);
-        if (reply.error) reject(Error(reply.error.message));
-        else resolve(reply.result);
-    };
-    function send(method, params = {}) {
-        return new Promise((resolve, reject) => {
-            pending.set(++id, {resolve, reject});
-            socket.send(JSON.stringify({id, method, params}));
-        });
-    }
-    async function evaluate(expression) {
-        const result = await send('Runtime.evaluate', {expression, returnByValue: true, awaitPromise: true});
-        if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
-        return result.result.value;
-    }
+    const {send, evaluate} = await openChromium(t, fixture);
     async function point(selector) {
         return evaluate('(()=>{const r=document.querySelector(' + JSON.stringify(selector) +
             ').getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2,width:r.width,height:r.height};})()');
@@ -101,28 +43,27 @@ async function openFixture(t, preload) {
         await touch('touchStart', {x: slider.x + end * (slider.width / 2 - 1), y: slider.y});
         await touch('touchEnd');
     }
-    async function reload() {
-        await evaluate('window.beforeReload = true');
-        await send('Page.reload', {ignoreCache: true});
+    async function waitForControls() {
         for (let i = 0; i < 100; i++) {
             if (await evaluate('!window.beforeReload && !!document.querySelector(".layout-toggle")')) return;
             await wait(40);
         }
-        throw Error('Touch layout fixture failed to reload');
+        throw Error('Touch controls did not load');
+    }
+    async function reload() {
+        await evaluate('window.beforeReload = true');
+        await send('Page.reload', {ignoreCache: true});
+        await waitForControls();
     }
     await send('Emulation.setTouchEmulationEnabled', {enabled: true, maxTouchPoints: 2});
     if (preload) {
         await send('Page.enable');
         await send('Page.addScriptToEvaluateOnNewDocument', {source: preload});
         await reload();
-    }
+    } else await waitForControls();
     return {evaluate, point, tap, resize, drag, sliderEnd, reload, send};
 }
 
-const browserTestOptions = {
-    skip: !browserPath || typeof WebSocket === 'undefined' ? 'Requires Chromium and Node.js 22 or newer' : false,
-    timeout: 25000
-};
 const dpad = '[data-layout-id="dpad"]';
 const face = '[data-layout-id="facepad"]';
 const faceButton = index => 'button[data-button="' + index + '"]';
@@ -422,14 +363,38 @@ test('a pending resource retry does not queue taps on the game canvas', browserT
     assert.deepEqual(await evaluate('TouchInput.update(); [TouchInput.isTriggered(),TouchInput.isReleased()]'), [false, false]);
 });
 
-test('opening and closing the touch editor consumes held and queued controller and keyboard input', browserTestOptions, async t => {
+test('the face pad keeps a resting thumb out of the game until the overlay is hidden', browserTestOptions, async t => {
+    const core = fs.readFileSync(path.resolve(__dirname, '../../js/rpg_core.js'), 'utf8');
+    const stockTouch = core.slice(core.indexOf('function TouchInput()'), core.indexOf('function Sprite()'));
+    const {evaluate, point, resize, tap, send} = await openFixture(t, stockTouch + `
+        localStorage.setItem('omori.touchLayout.v1', JSON.stringify({positions:{facepad:{x:.65,y:.65}}}));
+        window.Graphics = {pageToCanvasX:x=>x-80, pageToCanvasY:y=>y, isInsideCanvas:(x,y)=>x>=0 && x<480 && y>=0 && y<360};
+        window.Utils = {isSupportPassiveEvent:()=>true};
+        window.addEventListener('load',()=>TouchInput.initialize());`);
+    await resize(640, 360);
+    const {x, y} = await point(face);
+    assert.ok(x > 80 && x < 560);
+    const a = await point(faceButton(0));
+    const finger = (px, py) => [{id:1, x:px, y:py}];
+    const touch = (type, touchPoints) => send('Input.dispatchTouchEvent', {type, touchPoints});
+    const state = () => evaluate('TouchInput.update(); [TouchInput.isTriggered(), TouchInput.isCancelled(), presses.slice()]');
+    await touch('touchStart', finger(x, y));
+    assert.deepEqual(await state(), [false, false, []]);
+    await touch('touchMove', finger(a.x, a.y));
+    assert.deepEqual(await state(), [false, false, [0]]);
+    await touch('touchEnd', []);
+    await tap('.visibility-toggle');
+    await touch('touchStart', finger(x, y));
+    assert.deepEqual(await state(), [true, false, [0]]);
+    await touch('touchEnd', []);
+});
+
+function browserGamepad() {
     const root = path.resolve(__dirname, '../..');
     const core = fs.readFileSync(path.join(root, 'js/rpg_core.js'), 'utf8');
     const stockInput = core.slice(core.indexOf('function Input()'), core.indexOf('function TouchInput()'));
     const bridge = fs.readFileSync(path.join(root, 'android/port/gamepad.js'), 'utf8');
-    const {evaluate, resize, tap, send} = await openFixture(t);
-    await resize(800, 400);
-    await evaluate(stockInput + `
+    return stockInput + `
         window.SceneManager = {};
         window.Graphics = {};
         window.ResourceHandler = {exists:()=>false};
@@ -443,6 +408,65 @@ test('opening and closing the touch editor consumes held and queued controller a
         OmoriGamepad.install();
         Input.clear();
         Input._setupEventHandlers();
+    `;
+}
+
+test('a reloaded page consumes held Android inputs and keeps fresh edges from each controller', browserTestOptions, async t => {
+    const {evaluate, reload} = await openFixture(t);
+    const mask = 1 | (1 << 11), right = 1 << 15;
+    const report = (id, buttons, x, previous) => evaluate(
+        `OmoriGamepad.updateNativePad(${id}, 'Pad', ${buttons}, ${x}, 0, ${previous})`);
+    const read = () => evaluate(`Input.update(); [Input.isPressed('ok'), Input.isPressed('cancel'),
+        Input.isPressed('right'), document.querySelector('#omori-controls').classList.contains('is-collapsed')]`);
+    await evaluate(browserGamepad());
+    await report(11, mask, 1, 0);
+    await report(12, 0, 1, 0);
+    assert.deepEqual(await read(), [true, false, true, true]);
+
+    // Locale switching destroys the document while Android retains its controller objects.
+    await reload();
+    await evaluate(browserGamepad());
+    await report(11, mask, 1, mask | right); // onPageFinished resend, including held R3.
+    await report(12, 2, 1, right); // A genuine B press arrives before this pad's resend.
+    await report(12, 2, 1, 2 | right);
+    assert.deepEqual(await read(), [false, true, false, true]);
+    await report(11, 0, 0, mask | right);
+    await report(12, 0, 0, 2 | right);
+    await read();
+    await report(11, mask, 1, 0);
+    assert.deepEqual(await read(), [true, false, true, false]);
+});
+
+test('keyboard activation of a focused touch button does not also invoke its gameplay key binding', browserTestOptions, async t => {
+    const {evaluate, resize, send} = await openFixture(t);
+    await resize(800, 400);
+    await evaluate(browserGamepad() + `
+        Input.keyMapper[13] = Input.keyMapper[32] = 'ok';
+        document.querySelector('[data-button="1"]').focus();
+    `);
+    function key(type, key, code, windowsVirtualKeyCode) {
+        const text = type === 'keyDown' ? (key === 'Enter' ? '\r' : key) : '';
+        return send('Input.dispatchKeyEvent', {type, key, code, windowsVirtualKeyCode, text});
+    }
+    const read = () => evaluate("Input.update(); [Input.isPressed('ok'),Input.isPressed('cancel')]");
+    await key('keyDown', 'Enter', 'Enter', 13);
+    assert.deepEqual(await read(), [false, true]);
+    await key('keyUp', 'Enter', 'Enter', 13);
+    assert.deepEqual(await read(), [false, false]);
+    await key('keyDown', ' ', 'Space', 32);
+    assert.deepEqual(await read(), [false, false]);
+    await key('keyUp', ' ', 'Space', 32);
+    assert.deepEqual(await read(), [false, true]);
+    await evaluate('document.activeElement.blur()');
+    await key('keyDown', 'Enter', 'Enter', 13);
+    assert.deepEqual(await read(), [true, false]);
+    await key('keyUp', 'Enter', 'Enter', 13);
+});
+
+test('opening and closing the touch editor consumes held and queued controller and keyboard input', browserTestOptions, async t => {
+    const {evaluate, resize, tap, send} = await openFixture(t);
+    await resize(800, 400);
+    await evaluate(browserGamepad() + `
         window.native = (mask, x) => OmoriGamepad.updateNativePad(23, 'Fixture pad', mask, x, 0);
         window.gameplayActions = () => {
             Input.update();

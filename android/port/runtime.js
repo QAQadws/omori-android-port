@@ -7,6 +7,7 @@
     const reloadKey = 'omori.languageReload';
     let switching = false;
     let windowActive = true;
+    let rendererReady = true;
     let foregroundSince = null;
     let foregroundTime = 0;
 
@@ -16,7 +17,7 @@
 
     function playtimeNow() {
         const now = performance.now();
-        if (windowActive && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
+        if (windowActive && rendererReady && !document.hidden && !SceneManager._stopped && !isEditingLayout()) {
             if (foregroundSince === null) foregroundSince = now;
             return foregroundTime + now - foregroundSince;
         }
@@ -27,10 +28,34 @@
         return foregroundTime;
     }
 
+    function syncGameActivity() {
+        playtimeNow();
+        if (window.OmoriAndroidMedia) OmoriAndroidMedia.setWindowActive(windowActive && rendererReady);
+    }
+
     function setWindowActive(active) {
         windowActive = active;
-        playtimeNow();
-        if (window.OmoriAndroidMedia) OmoriAndroidMedia.setWindowActive(active);
+        syncGameActivity();
+    }
+
+    function installRendererActivity() {
+        const initGraphics = SceneManager.initGraphics;
+        SceneManager.initGraphics = function () {
+            initGraphics.call(this);
+            const renderer = Graphics._renderer;
+            if (!renderer || !renderer.gl) return;
+            // The Android window can stay focused while the graphics driver restores its context.
+            const setReady = ready => {
+                rendererReady = ready;
+                OmoriGamepad.suppressHeldKeys();
+                if (window.Input) Input.clear();
+                if (window.TouchInput) TouchInput.clear();
+                if (window.KeyboardInput) KeyboardInput.clear();
+                syncGameActivity();
+            };
+            renderer.view.addEventListener('webglcontextlost', () => setReady(false));
+            renderer.view.addEventListener('webglcontextrestored', () => setReady(true));
+        };
     }
 
     window.OmoriLocale = {
@@ -403,6 +428,7 @@
             };
         }
         setWindowActive(windowActive);
+        installRendererActivity();
         document.addEventListener('visibilitychange', playtimeNow);
         SceneManager.initSteamworks = function () { this._steamInitialized = false; };
         // Android sizes the Activity; Graphics already listens for WebView resize.

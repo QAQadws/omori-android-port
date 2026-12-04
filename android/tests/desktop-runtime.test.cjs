@@ -38,7 +38,7 @@ function game(options = {}) {
         OmoriLanguageGame: {install: noop, start: noop},
         OmoriLanguageMenu: {install: noop}, AudioManager: {}, Game_Interpreter: class {},
         SceneManager: {
-            catchException: error => errors.push(error), updateMain: noop,
+            catchException: error => errors.push(error), initGraphics: noop, updateMain: noop,
             stop() {this._stopped = true;}, resume() {this._stopped = false;}
         }, Scene_Boot: class {},
         Yanfly: {}, Graphics: {startLoading: noop, endLoading: noop}, Utils: {},
@@ -113,6 +113,36 @@ test('a resource retry stops the playtime clock immediately and respects backgro
     ctx.OmoriAndroid.setWindowActive(true);
     time += 1500;
     assert.equal(ctx.OmoriAndroid.playtimeNow(), 4000);
+});
+
+test('a lost WebGL surface pauses playtime and clears input without waking a backgrounded game', () => {
+    let now = 0;
+    const {ctx} = game({now: () => now});
+    const hooks = new Map();
+    const mediaActivity = [];
+    let clears = 0;
+    ctx.Graphics._renderer = {gl: {}, view: {addEventListener: (name, callback) => hooks.set(name, callback)}};
+    ctx.OmoriAndroidMedia.setWindowActive = active => mediaActivity.push(active);
+    ctx.OmoriGamepad.suppressHeldKeys = noop;
+    ctx.Input = {clear() { clears++; }};
+    ctx.SceneManager.initGraphics();
+
+    now = 1200;
+    hooks.get('webglcontextlost')?.();
+    now = 4900;
+    assert.equal(ctx.OmoriAndroid.playtimeNow(), 1200);
+    assert.equal(mediaActivity.at(-1), false);
+    assert.equal(clears, 1);
+
+    ctx.OmoriAndroid.setWindowActive(false);
+    hooks.get('webglcontextrestored')?.();
+    assert.equal(mediaActivity.at(-1), false);
+    assert.equal(clears, 2);
+    now = 5300;
+    ctx.OmoriAndroid.setWindowActive(true);
+    assert.equal(mediaActivity.at(-1), true);
+    now = 5900;
+    assert.equal(ctx.OmoriAndroid.playtimeNow(), 1800);
 });
 
 test('restoring defaults preserves settings if the atomic replacement fails', () => {

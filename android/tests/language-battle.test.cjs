@@ -15,6 +15,35 @@ const source = process.env.OMORI_ENGLISH_ROOT || path.join(game, 'android', 'loc
 const actionPlugin = 'js/plugins/Custom Battle Action Text.js';
 const battlePlugin = 'js/plugins/Omori Battle System.js';
 
+test('Space Ex-Husband flashes on emotion transformations in both languages', () => {
+    const basePlugin = 'js/plugins/Omori BASE.js';
+    const script = adaptGameLanguage(basePlugin, fs.readFileSync(path.join(game, basePlugin), 'utf8'));
+    const method = script.match(/Game_Enemy\.prototype\.refreshEmotionStateTransform = function\(\) \{[\s\S]*?^\};/m)[0];
+    const cn = JSON.parse(fs.readFileSync(path.join(game, 'data/Enemies.json')));
+    const edition = path.join(source, 'data/Enemies.json');
+    const en = fs.existsSync(edition) ? mergeDatabase('Enemies', cn, JSON.parse(fs.readFileSync(edition)))
+        : cn.map(enemy => enemy && enemy.id >= 402 && enemy.id <= 405 ? {...enemy, name: 'SPACE EX-HUSBAND'} : enemy);
+    for (const database of [cn, en]) {
+        const calls = [];
+        const context = vm.createContext({Game_Enemy: function () {}, $gameScreen: {
+            setFlashWait(frames) { calls.push(frames); },
+            startFlash(color, frames) { calls.push([...color, frames]); }
+        }});
+        vm.runInContext(method, context);
+        for (const [id, emotion, next] of [[402, 'angry', 405], [405, 'sad', 404], [404, 'happy', 403],
+            [403, 'normal', 402], [402, 'normal', 402], [379, 'happy', 380]]) {
+            const target = new context.Game_Enemy();
+            Object.assign(target, {_enemyId: id, isDead: () => false, getStateEmotion: () => emotion,
+                name: () => database[id].name, transform(nextId) { this._enemyId = nextId; },
+                enemy: () => ({meta: {TransformBaseID: database[id].note.match(/<TransformBaseID:\s*(\d+)>/)[1]}})});
+            calls.length = 0;
+            target.refreshEmotionStateTransform();
+            assert.equal(target._enemyId, next);
+            assert.deepEqual(calls, id >= 402 && id !== next ? [60, [255, 255, 255, 255, 130]] : []);
+        }
+    }
+});
+
 test('all Release Energy tiers respect Space Ex-Husband’s immunity in either language', () => {
     const read = file => fs.readFileSync(path.join(game, file), 'utf8');
     const skillsPath = 'data/Skills.json';

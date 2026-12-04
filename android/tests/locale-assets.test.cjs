@@ -10,6 +10,78 @@ const {createHash} = require('node:crypto');
 const {stageEnglishAssets} = require('../locale-assets.cjs');
 const {verifyEnglishSource} = require('../steam-locale-integrity.cjs');
 
+test('staged dialogue expands speaker macros in the selected language and preserves other plugin settings', t => {
+    const project = path.resolve(__dirname, '../..');
+    const tree = fs.mkdtempSync(path.join(os.tmpdir(), 'omori-speakers-'));
+    t.after(() => fs.rmSync(tree, {recursive: true, force: true}));
+    const game = path.join(tree, 'game'), source = path.join(tree, 'en');
+    const registry = 'js/plugins.js';
+    const read = (root, file) => fs.readFileSync(path.join(root, file), 'utf8');
+    const plugins = script => vm.runInNewContext(script + '\nJSON.stringify($plugins)').toString();
+    const yaml = require('../../js/libs/js-yaml-master');
+    const examples = [[5, 'bas', '贝瑟尔', 'BASIL'], [10, 'mar', '玛里', 'MARI'], [101, 'kim', '小金', 'KIM'],
+        [201, 'wis', '贤者石', 'WISE ROCK'], [301, 'sbf', '太空男友', 'SPACE BOYFRIEND']];
+    const activeScript = read(project, registry);
+    const active = JSON.parse(plugins(activeScript));
+    const release = path.join(process.env.OMORI_ENGLISH_ROOT || path.join(project, 'android/locales-src/en'), registry);
+    const edition = fs.existsSync(release) ? fs.readFileSync(release, 'utf8') : 'var $plugins = ' +
+        JSON.stringify([1, 2, 3, 4].map(bank => ({name: 'YEP_X_MessageMacros' + bank,
+            parameters: Object.fromEntries(examples.filter(([id]) => Math.ceil(id / 100) === bank)
+                .flatMap(([id, alias, , en]) => [['Macro ' + id + ' Name', alias], ['Macro ' + id + ' Text', '\\n<' + en + '>']]))}))) + ';';
+    for (const [root, script] of [[game, activeScript], [source, edition]]) {
+        fs.mkdirSync(path.join(root, 'js'), {recursive: true});
+        fs.writeFileSync(path.join(root, registry), script);
+    }
+    const files = new Set([registry]);
+    const previousImport = path.join(tree, 'old-en');
+    fs.mkdirSync(previousImport);
+    stageEnglishAssets({game, source: previousImport, files});
+    assert.ok(!files.has('locale/en/' + registry));
+    assert.equal(read(game, registry), activeScript);
+    stageEnglishAssets({game, source, files});
+    assert.ok(files.has('locale/en/' + registry));
+    const localized = JSON.parse(plugins(read(game, 'locale/en/' + registry)));
+    const official = new Map(JSON.parse(plugins(edition)).map(plugin => [plugin.name, plugin.parameters]));
+    const expected = structuredClone(active);
+    let translated = 0;
+    for (const plugin of expected.filter(p => /^YEP_X_MessageMacros[1-4]$/.test(p.name))) {
+        for (const [key, value] of Object.entries(official.get(plugin.name))) {
+            if (/^Macro \d+ Text$/.test(key) && value !== plugin.parameters[key]) {
+                plugin.parameters[key] = value;
+                translated++;
+            }
+        }
+    }
+    assert.equal(translated, fs.existsSync(release) ? 103 : examples.length);
+    assert.deepEqual(localized, expected);
+    for (const [language, config] of [['sc', active], ['en', localized]]) {
+        const context = vm.createContext({Window_Base: function () {}, Imported: {YEP_MessageCore: true},
+            PluginManager: {parameters: name => config.find(entry => entry.name === name).parameters}});
+        for (let bank = 1; bank <= 4; bank++) {
+            vm.runInContext(read(project, 'js/plugins/YEP_X_MessageMacros' + bank + '.js'), context);
+        }
+        const window = new context.Window_Base();
+        const expand = text => window.convertMacroText(text).replace(/\x1b/g, '\\');
+        const scene = yaml.safeLoad(read(project, 'languages/' + language + '/01_cutscenes_neighbors.yaml'));
+        assert.ok(expand(scene.message_87.text).includes(language === 'sc' ? '\\n<玛里>' : '\\n<MARI>'));
+        for (const [id, alias, sc, en] of examples) {
+            const name = '\\n<' + (language === 'sc' ? sc : en) + '>';
+            assert.equal(expand('\\' + alias), name);
+            assert.equal(expand('\\m[' + id + ']'), name);
+        }
+    }
+});
+
+test('custom macro behavior and reassigned speaker aliases survive an English import', () => {
+    const {englishSpeakerMacros} = require('../port/language-data.cjs');
+    const registry = parameters => 'var $plugins = ' + JSON.stringify([{name: 'YEP_X_MessageMacros1', parameters}]) + ';';
+    const active = registry({'Macro 1 Name': 'mar', 'Macro 1 Text': '\\n<玛里>', 'Macro 2 Name': 'play',
+        'Macro 2 Text': '\\se<local>', 'Macro 3 Name': 'kim', 'Macro 3 Text': '\\n<小金>'});
+    const english = registry({'Macro 1 Name': 'other', 'Macro 1 Text': '\\n<MARI>', 'Macro 2 Name': 'play',
+        'Macro 2 Text': '\\n<PLAY>', 'Macro 3 Name': 'kim', 'Macro 3 Text': '\\n<KIM>\\se<extra>'});
+    assert.equal(englishSpeakerMacros(active, english), active);
+});
+
 test('Steam verification catches a preallocated video with the right size and the wrong bytes', t => {
     const temp = fs.realpathSync(os.tmpdir());
     const dir = fs.mkdtempSync(path.join(temp, 'omori-depot-'));

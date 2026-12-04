@@ -148,7 +148,8 @@
         group.addEventListener('pointerdown', event => {
             if (event.button !== 0 || isEditing()) return;
             const pressed = hit(event);
-            if (!pressed.length && !directional) return;
+            // A thumb can start in the middle of either pad and roll onto a button.
+            if (!pressed.length && !layoutId) return;
             event.preventDefault();
             group.setPointerCapture(event.pointerId);
             contacts.set(event.pointerId, {group, indices: pressed});
@@ -252,6 +253,14 @@
             'mousemove', 'mouseup', 'click', 'touchstart', 'touchmove', 'touchend', 'touchcancel', 'wheel']) {
             controls.addEventListener(type, event => event.stopPropagation(), {passive: true});
         }
+        controls.addEventListener('keydown', event => {
+            // Chromium turns Enter/Space on a focused button into a click. Keep
+            // that activation out of MV's document-level keyboard mapping.
+            if (event.target.tagName === 'BUTTON' && (event.key === 'Enter' || event.key === ' ')) {
+                event.stopPropagation();
+                if (event.repeat) event.preventDefault();
+            }
+        });
         window.addEventListener('omori-back', event => {
             if (!layout.isEditing()) return;
             event.stopImmediatePropagation();

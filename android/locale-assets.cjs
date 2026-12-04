@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {stageEnglishBattle, translateBattleNote} = require('./port/language-battle.cjs');
+const {englishSpeakerMacros} = require('./port/language-data.cjs');
 
 const databaseText = {
     Actors: ['name', 'nickname', 'profile'],
@@ -133,6 +134,13 @@ function stageEnglishAssets({game, files, source}) {
         if (!fs.existsSync(target) || fs.readFileSync(target, 'utf8') !== text) fs.writeFileSync(target, text);
     }
     if (source) {
+        const pluginList = 'js/plugins.js';
+        const activeList = path.join(game, pluginList), editionList = path.join(source, pluginList);
+        if (fs.existsSync(activeList) && fs.existsSync(editionList)) {
+            const active = fs.readFileSync(activeList, 'utf8');
+            const localized = englishSpeakerMacros(active, fs.readFileSync(editionList, 'utf8'));
+            if (localized !== active) write(pluginList, localized);
+        }
         for (const [directory, allowed] of Object.entries(mediaTypes)) {
             for (const full of walk(path.join(source, directory))) {
                 const ext = path.extname(full).toLowerCase();
@@ -273,6 +281,7 @@ function importEnglishGame(www, destination) {
             yaml.safeLoad(data.toString('utf8'));
             put('languages/en/' + path.parse(file).name + '.yaml', data);
         }
+        put('js/plugins.js', null, path.join(source, 'js/plugins.js'));
         for (const file of walk(path.join(source, 'js/plugins'))) {
             if (path.extname(file).toLowerCase() !== '.omori') continue;
             const data = decode(file);

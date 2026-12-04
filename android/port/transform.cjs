@@ -8,6 +8,29 @@ function replaceRequired(source, original, replacement) {
     return source.replace(original, replacement);
 }
 
+// Pixi 4 reuses the renderer's CONTEXT_UID after a WebView surface is restored.
+// Its plugins replace their shaders, but some retained scene objects still point
+// at geometry, listeners and framebuffers created on the lost GPU context.
+function adaptPixiContext(source) {
+    source = replaceRequired(source, 'this.filterManager.destroy(true);',
+        `this.filterManager.destroy(true);
+        this.currentRenderer = this.emptyRenderer;
+        this.state = new _WebGLState2.default(this.gl);`);
+    source = replaceRequired(source, 'if (texture._glTextures[this.renderer.CONTEXT_UID]) {',
+        `texture.off('update', this.updateTexture, this);
+            texture.off('dispose', this.destroyTexture, this);
+            if (texture._glRenderTargets) delete texture._glRenderTargets[this.renderer.CONTEXT_UID];
+            if (texture._glTextures[this.renderer.CONTEXT_UID]) {`);
+    source = replaceRequired(source, 'this.primitiveShader = new _PrimitiveShader2.default(this.gl);',
+        'this.graphicsDataPool.length = 0;\n        this.primitiveShader = new _PrimitiveShader2.default(this.gl);');
+    source = replaceRequired(source, 'if (!webGL || graphics.dirty !== webGL.dirty)',
+        'if (!webGL || webGL.shader !== this.primitiveShader || graphics.dirty !== webGL.dirty)');
+    source = replaceRequired(source, 'if (!webGL) {', 'if (!webGL || webGL.shader !== this.primitiveShader) {');
+    source = replaceRequired(source, '{ lastIndex: 0, data: [], gl: gl, clearDirty: -1, dirty: -1 }',
+        '{ lastIndex: 0, data: [], gl: gl, clearDirty: -1, dirty: -1, shader: this.primitiveShader }');
+    return replaceRequired(source, 'if (!glData) {', 'if (!glData || glData.shader !== this.shader) {');
+}
+
 // The bundled Pixi 4 ticker supplies elapsed time in units of 1/60 s. Its
 // maxFPS property is inert, so a panel refresh is not necessarily a game tick.
 function adaptFrameTiming(source) {
@@ -212,6 +235,16 @@ function adaptLoadingError(source) {
 }
 
 exports.transform = function transform(relativePath, source) {
+    if (relativePath === 'js/libs/pixi.js') return adaptPixiContext(source);
+    if (relativePath === 'js/libs/pixi-tilemap.js') {
+        // checkIndexBuffer grows a CPU array and skips upload when it already fits.
+        return replaceRequired(source, 'this.checkIndexBuffer(2000);',
+            `if (this.indices.length) {
+                    this.indexBuffer = glCore.GLBuffer.createIndexBuffer(gl, this.indices, gl.STATIC_DRAW);
+                } else {
+                    this.checkIndexBuffer(2000);
+                }`);
+    }
     if (relativePath === 'data/Skills.json') return adaptReleaseEnergySkills(source);
     source = adaptGameLanguage(relativePath, source);
     // Each plugin redefines the same loader and immediately requests its templates.

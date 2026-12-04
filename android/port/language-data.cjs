@@ -83,6 +83,35 @@ function stageEnglishText(project, writeEnglish, englishLanguageDir) {
     }
 }
 
+// Both releases use the same quick macro names in their dialogue (e.g. \\mar).
+// Keep the running project's plugin list and bindings; localize only each
+// registered macro's expansion, which supplies the visible speaker name.
+function englishSpeakerMacros(active, edition) {
+    function pluginList(source) {
+        const match = source.match(/\bvar\s+\$plugins\s*=\s*(\[[\s\S]*\])\s*;\s*$/);
+        if (!match) throw Error('Expected an RPG Maker MV plugin list');
+        return JSON.parse(match[1]);
+    }
+    const plugins = pluginList(active);
+    const english = new Map(pluginList(edition).map(plugin => [plugin.name, plugin.parameters]));
+    const staticSpeaker = /^\s*\\n<[^<>\\\r\n]+>\s*$/;
+    let changed = false;
+    for (const plugin of plugins) {
+        const translated = english.get(plugin.name);
+        if (!translated || !/^YEP_X_MessageMacros[1-4]$/.test(plugin.name)) continue;
+        for (const key of Object.keys(plugin.parameters)) {
+            if (!/^Macro \d+ Text$/.test(key)) continue;
+            const alias = key.replace(' Text', ' Name');
+            if (!plugin.parameters[alias] || plugin.parameters[alias] !== translated[alias] ||
+                !staticSpeaker.test(plugin.parameters[key]) || !staticSpeaker.test(translated[key]) ||
+                plugin.parameters[key] === translated[key]) continue;
+            plugin.parameters[key] = translated[key];
+            changed = true;
+        }
+    }
+    return changed ? 'var $plugins =\n' + JSON.stringify(plugins).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029') + ';\n' : active;
+}
+
 function adaptGameLanguage(relativePath, source) {
     const convertActor = "let newName = this.convertNameToLanguage('actor', name);";
     const english = 'LanguageManager._language === "en"';
@@ -122,6 +151,7 @@ function adaptGameLanguage(relativePath, source) {
             ['(info.playtime, 295 + 34, 55,', '(info.playtime, ...' + select('fileLayout.playtime_position', '[329, 55]') + ',']
         ],
         'js/plugins/Omori BASE.js': [
+            ['if(this.name() === "SPACE EX-HUSBAND") {', 'if (baseId === 402) {'],
             ['_TDS_.OmoriBASE.Window_Message_calcTextHeight.call(this, textState, all) + 4',
                 '_TDS_.OmoriBASE.Window_Message_calcTextHeight.call(this, textState, all) + ' + select(-7, 4)],
             ['Window_Base.prototype.wordwrapWidth.call(this) - 20', 'Window_Base.prototype.wordwrapWidth.call(this) - ' + select(10, 20)],
@@ -157,4 +187,4 @@ function adaptGameLanguage(relativePath, source) {
     return source;
 }
 
-module.exports = {stageEnglishText, adaptGameLanguage};
+module.exports = {stageEnglishText, englishSpeakerMacros, adaptGameLanguage};
