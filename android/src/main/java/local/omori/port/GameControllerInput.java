@@ -9,8 +9,6 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.webkit.WebView;
 
-import org.json.JSONObject;
-
 import java.util.Locale;
 import java.util.Objects;
 
@@ -36,7 +34,7 @@ final class GameControllerInput implements InputManager.InputDeviceListener {
             descriptor = device == null ? null : device.getDescriptor();
             String name = device == null ? "Android gamepad" : String.format(Locale.ROOT,
                     "%s (Vendor: %04x Product: %04x)", device.getName(), device.getVendorId(), device.getProductId());
-            quotedName = JSONObject.quote(name);
+            quotedName = GameWebClient.javascriptString(name);
         }
 
         void suspendMotion() {

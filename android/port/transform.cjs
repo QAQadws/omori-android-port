@@ -108,12 +108,20 @@ function adaptAudioLoading(source) {
 
 /**
  * @method _startPlaying`);
-    const prefix = replaceRequired(source.slice(0, start), [
+    let prefix = replaceRequired(source.slice(0, start), [
         '        this._loader = ResourceHandler.createLoader(url, this._load.bind(this, url), function() {',
         '            this._hasError = true;'
     ].join(newline), `        this._loader = ResourceHandler.createLoader(url, this._load.bind(this, url), function() {
             this._hasError = true;
             if (window.OmoriPersistence) window.OmoriPersistence.failSaveMapAudio(this);`);
+    prefix = replaceRequired(prefix, [
+        '    } else if (WebAudio._context) {', '        this._autoPlay = true;'
+    ].join(newline), `    } else if (WebAudio._context) {
+        this._pendingPlayOffset = offset || 0;
+        this._autoPlay = true;`);
+    prefix = replaceRequired(prefix, 'WebAudio.prototype.seek = function() {', `WebAudio.prototype.seek = function() {
+    // Before decoding, the audio clock cannot measure this track's playback position.
+    if (!this.isReady()) return this._autoPlay ? this._pendingPlayOffset : 0;`);
     return prefix + audio + source.slice(end);
 }
 
@@ -270,7 +278,22 @@ exports.transform = function transform(relativePath, source) {
             source = source.replaceAll('Wait for Condition ' + faded,
                 'Wait for Condition !' + buffer + ' || !' + buffer + '._gainNode || ' + faded);
         }
-        return source;
+        const troops = JSON.parse(source);
+        const intro = troops[891].pages[0].list;
+        const [timer, fade, tint, end, ...playback] = intro.slice(64, 74);
+        if (timer.code !== 355 || timer.parameters[0] !== 'setTimeout(() => {' || fade.code !== 655 ||
+                fade.parameters[0] !== '$gameScreen.startFadeIn(1);' || tint.code !== 655 ||
+                tint.parameters[0].trim() !== '$gameScreen.startTint([255,255,255,255], 1);' || end.code !== 655 ||
+                end.parameters[0].trim() !== '},1000)' || playback[4].code !== 355 ||
+                playback[4].parameters[0] !== "ysp.VideoPlayer.newVideo('player_keeps_going.webm', 1)" ||
+                playback[5].code !== 655 || playback[5].parameters[0] !== 'ysp.VideoPlayer.playVideoById(1)') {
+            throw new Error('Android port could not locate the final battle opening movie and fade');
+        }
+        // Keep the original one-second cue tied to playback when Android pauses the decoder.
+        intro.splice(64, 10, ...playback, {code: 356, indent: timer.indent,
+            parameters: ['Wait For Condition ysp.VideoPlayer.getVideoById(1).texture.baseTexture.source.currentTime >= 1']},
+        {...fade, code: 355}, tint);
+        return JSON.stringify(troops);
     }
     // Each plugin redefines the same loader and immediately requests its templates.
     if (['YEP_EventCopier', 'YEP_EventMorpher', 'YEP_EventSpawner'].some(

@@ -38,7 +38,6 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import org.json.JSONException;
-import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -183,8 +182,7 @@ public final class MainActivity extends Activity {
 
     private void finishNameInput(WebView owner, long request, String name) {
         if (game != owner) return;
-        String value = name == null ? "null" : JSONObject.quote(name)
-                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
+        String value = GameWebClient.javascriptString(name);
         owner.evaluateJavascript("window.OmoriAndroid && OmoriAndroid.finishPlayerName(" + request + "," + value + ")", null);
     }
 

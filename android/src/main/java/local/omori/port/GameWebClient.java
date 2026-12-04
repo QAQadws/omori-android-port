@@ -10,6 +10,8 @@ import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
 import java.io.Closeable;
 import java.io.FilterInputStream;
@@ -49,6 +51,12 @@ final class GameWebClient extends WebViewClient implements Closeable {
         Log.w("OmoriGame", detail.didCrash() ? "Game renderer crashed" : "System released game renderer");
         onGameClosed.accept(view);
         return true;
+    }
+
+    static String javascriptString(String value) {
+        // Older WebViews reject raw Unicode separators inside JavaScript strings.
+        return value == null ? "null" : JSONObject.quote(value)
+                .replace("\u2028", "\\u2028").replace("\u2029", "\\u2029");
     }
 
     private static boolean local(Uri uri) {

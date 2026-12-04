@@ -395,6 +395,69 @@ function spriteMovieEvent(mapName, eventId, page, {start = 4, end = 13} = {}) {
     return {...fixture, interpreter, tick, tints};
 }
 
+test('the final battle reveals the screen one second into its movie even when Android pauses playback', () => {
+    const file = 'data/Troops.json';
+    const data = fs.readFileSync(path.join(__dirname, '../..', file), 'utf8');
+    const list = JSON.parse(transform(file, data))[891].pages[0].list;
+    const stop = list.findIndex(command => command.code === 355 &&
+        command.parameters[0] === 'ysp.VideoPlayer.stopVideoById(1)');
+    assert.ok(stop > 64);
+
+    for (const beforePause of [0, 0.25]) {
+        const {media, Graphics, SceneManager, player, scheduled, context, Game_Interpreter} = game();
+        SceneManager.isSceneChanging = () => false;
+        for (const name of ['_faceWindowsContainer', '_helpWindow', '_logWindow']) {
+            SceneManager._scene[name] = {visible: true};
+        }
+        context.PluginManager = {parameters: () => ({})};
+        context.$gameMessage = {isBusy: () => false};
+        context.Game_Interpreter.prototype.pluginCommand = function () {};
+        vm.runInContext(methods(objects, 'Game_Interpreter.prototype.command356 =', 'Game_Interpreter.prototype.pluginCommand ='), context);
+        vm.runInContext(waitScript, context);
+        vm.runInContext(methods(fixesScript, 'ysp.VideoPlayer.hasVideoFinished =', '\t//#####'), context);
+
+        const cues = [];
+        context.$gameScreen = {
+            startFadeIn(duration) { cues.push(['fade', duration, source.currentTime]); },
+            startTint(tone, duration) { cues.push(['tint', [...tone], duration, source.currentTime]); }
+        };
+        const texture = player.loadVideo('player_keeps_going.webm');
+        texture.baseTexture._onCanPlay();
+        const {source} = texture.baseTexture;
+        const interpreter = new Game_Interpreter();
+        Object.assign(interpreter, {_list: list.slice(0, stop + 1), _index: 64, _frameCount: 0,
+            _freezeChecker: 0, _waitCount: 0, _waitMode: ''});
+        Graphics.frameCount = 0;
+        function tick() {
+            Graphics.frameCount++;
+            SceneManager.updateScene(() => interpreter.update());
+        }
+
+        tick();
+        assert.equal(player.getVideoById(1).texture, texture);
+        assert.equal(SceneManager._scene._faceWindowsContainer.visible, false);
+        source.currentTime = beforePause;
+        tick();
+        if (beforePause) media.setWindowActive(false);
+        for (const elapsed of scheduled.splice(0)) elapsed(); // The old wall timer could fire while the clip was frozen.
+        tick();
+        assert.equal(source.currentTime, beforePause);
+        assert.deepEqual(cues, []);
+
+        media.setWindowActive(true);
+        source.currentTime = 0.99;
+        tick();
+        assert.deepEqual(cues, []);
+        source.currentTime = 1.01;
+        tick();
+        assert.deepEqual(cues, [['fade', 1, 1.01], ['tint', [255, 255, 255, 255], 1, 1.01]]);
+        source.currentTime = source.duration;
+        tick();
+        assert.equal(player.getVideoById(1), undefined);
+        assert.equal(cues.length, 2);
+    }
+});
+
 test('both White Space doors play the original cue with their first video frame and preserve the full fade', () => {
     for (const [map, eventId, page] of [['Map005.json', 128, 0], ['Map088.json', 6, 5]]) {
         for (const delay of [0, 150]) {
@@ -1717,4 +1780,57 @@ test('decoded jukebox tracks trim idle cache entries without cutting off the cur
     const sampleCount = Object.values(AudioManager._cache._items).reduce((sum, {buffer}) =>
         sum + buffer._buffer.length * buffer._buffer.numberOfChannels, 0);
     assert.ok(sampleCount <= AudioCache.maxSize);
+});
+
+test('leaving the Faraway karaoke area during a cold decode preserves the requested music position', () => {
+    const map = require('../../data/Map081.json');
+    const entry = map.events[23];
+    for (const [exitId, intendedPosition] of [[24, 0], [26, 5.25]]) {
+        const {AudioManager, Game_Interpreter, WebAudio, context, audio, requests, decoding, pcm} = audioEngine();
+        const starts = [];
+        vm.runInContext(methods(core, 'WebAudio.prototype._startPlaying =', 'WebAudio.prototype._createNodes ='), context);
+        WebAudio.prototype._createNodes = function () {
+            this._sourceNode = {start(_when, offset) { starts.push(offset); }, stop() {}};
+        };
+        WebAudio.prototype._connectNodes = function () {};
+        context.$gameTemp = {_karaokePos: intendedPosition};
+        audio.currentTime = 600;
+
+        const exit = map.events[exitId];
+        assert.equal(entry.pages[0].trigger, 2);
+        assert.equal(exit.pages[0].trigger, 2);
+        assert.equal(Math.abs(exit.x - entry.x) + Math.abs(exit.y - entry.y), 1);
+        function stepOn(event) {
+            const interpreter = new Game_Interpreter();
+            interpreter._list = event.pages[0].list;
+            interpreter._index = 0;
+            while (interpreter._index < interpreter._list.length) {
+                assert.equal(interpreter.executeCommand(), true);
+            }
+        }
+
+        stepOn(entry);
+        const interrupted = requests.at(-1);
+        const pending = AudioManager._bgmBuffer;
+        assert.equal(interrupted.url, 'audio/bgm/amb_karaoke.ogg');
+        assert.equal(pending.isReady(), false);
+        audio.currentTime += 0.25;
+        stepOn(exit);
+        assert.equal(context.$gameTemp._karaokePos, intendedPosition);
+        assert.equal(interrupted.aborted, true);
+        assert.equal(pending.seek(), 0);
+
+        stepOn(entry);
+        assert.notEqual(requests.at(-1), interrupted);
+        assert.equal(AudioManager.saveBgm().pos, intendedPosition);
+        requests.at(-1).respond(200);
+        decoding.shift().done(pcm);
+        assert.deepEqual(starts, [intendedPosition]);
+        audio.currentTime += 0.5;
+        assert.equal(AudioManager._bgmBuffer.seek(), intendedPosition + 0.5);
+
+        const reserved = AudioManager.reserveBgm('jb_banshee');
+        assert.equal(reserved.isReady(), false);
+        assert.equal(reserved.seek(), 0);
+    }
 });
