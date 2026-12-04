@@ -6,6 +6,8 @@
     const clamp = (value, low, high) => Math.max(low, Math.min(value, high));
     const groupIds = ['dpad', 'facepad'];
     const firstSize = 75, lastSize = 150, sizeStep = 5;
+    // WebView can round two abutting edges differently at fractional display densities.
+    const edgeTolerance = 0.05;
     const defaults = () => ({opacity: 65, sizes: {dpad: 100, facepad: 100}, positions: {}});
     const copy = layout => ({opacity: layout.opacity, sizes: Object.assign({}, layout.sizes),
         positions: Object.assign({}, layout.positions)});
@@ -103,7 +105,7 @@
         panel.hidden = true;
         settings.setAttribute('aria-controls', panel.id);
         const heading = make('div', 'layout-heading', panel);
-        const move = make('button', 'layout-move', heading);
+        const hint = make('span', 'layout-hint', heading);
         const dock = make('button', 'layout-dock', heading);
         const opacity = makeRange(panel, 'layout-opacity', 0, 100, 1);
         const sizeRanges = {
@@ -126,11 +128,13 @@
             const locale = (window.LanguageManager && LanguageManager._language) || navigator.language;
             const zh = /^(sc|ch|zh)/i.test(locale);
             const name = zh ? '调整触控布局' : 'Edit touch layout';
-            settings.title = editing && panel.hidden ? (zh ? '显示布局工具栏' : 'Show layout toolbar') : name;
+            const toolbarLabel = panel.hidden ? (zh ? '显示布局工具栏' : 'Show layout toolbar')
+                : (zh ? '收起布局工具栏' : 'Hide layout toolbar');
+            settings.title = editing ? toolbarLabel : name;
             settings.setAttribute('aria-label', settings.title);
             settings.setAttribute('aria-expanded', String(!panel.hidden));
             panel.setAttribute('aria-label', name);
-            move.textContent = zh ? '移动按键' : 'Move buttons';
+            hint.textContent = zh ? '按住按键拖动' : 'Drag buttons to move them';
             opacity.caption.textContent = zh ? '按键不透明度' : 'Button opacity';
             sizeRanges.dpad.caption.textContent = zh ? '十字键大小' : 'D-pad size';
             sizeRanges.facepad.caption.textContent = zh ? 'ABXY 大小' : 'ABXY size';
@@ -163,11 +167,12 @@
             const box = el.getBoundingClientRect();
             return {left: area.left, top: area.top, width: box.width, height: box.height,
                 dx: Math.max(0, area.width - box.width), dy: Math.max(0, area.height - box.height),
-                fits: box.width <= area.width && box.height <= area.height};
+                fits: box.width <= area.width + edgeTolerance && box.height <= area.height + edgeTolerance};
         }
 
         function clearOf(x, y, width, height, rect) {
-            return x + width <= rect.left || x >= rect.right || y + height <= rect.top || y >= rect.bottom;
+            return x + width <= rect.left + edgeTolerance || x >= rect.right - edgeTolerance ||
+                y + height <= rect.top + edgeTolerance || y >= rect.bottom - edgeTolerance;
         }
 
         function fit(x, y, area, reserved) {
@@ -279,7 +284,8 @@
             const reserved = [tools.getBoundingClientRect(), ...Array.from(
                 root.querySelectorAll('.shoulders button:not([hidden]):not(.is-positioned)'), el => el.getBoundingClientRect())];
             for (const [index, rect] of reserved.entries()) {
-                if (rect.left < bounds.left || rect.right > bounds.right || rect.top < bounds.top || rect.bottom > bounds.bottom ||
+                if (rect.left < bounds.left - edgeTolerance || rect.right > bounds.right + edgeTolerance ||
+                    rect.top < bounds.top - edgeTolerance || rect.bottom > bounds.bottom + edgeTolerance ||
                     !reserved.slice(0, index).every(other => clearOf(rect.left, rect.top, rect.width, rect.height, other))) return false;
             }
             // Resolve compressed positions for this viewport without rewriting the saved layout.
@@ -371,10 +377,7 @@
             releaseDrag();
             const previousFocus = document.activeElement;
             panel.hidden = !visible;
-            settings.tabIndex = visible ? -1 : 0;
-            root.classList.toggle('is-moving-controls', !visible);
             labels();
-            if (visible && previousFocus === settings) move.focus();
             if (!visible && panel.contains(previousFocus)) settings.focus();
         }
 
@@ -384,6 +387,7 @@
             editing = true;
             current = copy(saved);
             root.classList.add('is-editing');
+            settings.tabIndex = 0;
             panel.classList.remove('is-bottom');
             showToolbar(true);
             refresh();
@@ -400,15 +404,14 @@
             editing = false;
             panel.hidden = true;
             settings.tabIndex = -1;
-            root.classList.remove('is-editing', 'is-moving-controls');
+            root.classList.remove('is-editing');
             clearEditorInput(consumedKeyCode);
             refresh();
             if (panel.contains(document.activeElement) || document.activeElement === settings) document.activeElement.blur();
         }
 
         const releaseButtons = [
-            activate(settings, () => editing ? showToolbar(true) : open()),
-            activate(move, () => showToolbar(false)),
+            activate(settings, () => editing ? showToolbar(panel.hidden) : open()),
             activate(discard, () => close(false)),
             activate(done, () => close(true)),
             activate(reset, () => { releaseDrag(); current = defaults(); refresh(); }),

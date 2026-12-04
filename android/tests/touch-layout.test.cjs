@@ -252,7 +252,30 @@ test('custom shoulder positions stay independently tappable when a short viewpor
     assert.deepEqual(await Promise.all([point(shoulder), point(view)]), wide);
 });
 
-test('move mode exposes a saved shoulder covered by both toolbar positions', browserTestOptions, async t => {
+test('fractional WebView edges do not snap dragged buttons back to their default positions', browserTestOptions, async t => {
+    const {evaluate, point, resize, tap, drag, reload} = await openFixture(t, `
+        document.addEventListener('DOMContentLoaded', () => {
+            const style = document.createElement('style');
+            style.textContent = \`
+                #omori-controls .right-shoulder button[data-button="5"] { position: relative; top: -0.03125px; }
+                #omori-controls.is-compact-layout .control-tools { right: calc(var(--compact-right) - 0.03125px); }
+            \`;
+            document.head.appendChild(style);
+        });`);
+    await resize(732, 360);
+    await tap('.layout-toggle');
+    const initial = await point(face);
+    await drag(faceButton(0), -92, -20);
+    const moved = await point(face);
+    near(moved.x, initial.x - 92, 'ABXY moves despite the tiny overlap in the header');
+    near(moved.y, initial.y - 20, 'the whole group moves with A');
+    assert.deepEqual(await evaluate('presses'), []);
+    await tap('.layout-done');
+    await reload();
+    assert.deepEqual(await point(face), moved);
+});
+
+test('the toolbar toggle exposes a saved shoulder covered by both toolbar positions', browserTestOptions, async t => {
     const {evaluate, point, resize, tap, drag, reload} = await openFixture(t);
     const shoulder = faceButton(4);
     const hitShoulder = async selector => {
@@ -276,8 +299,9 @@ test('move mode exposes a saved shoulder covered by both toolbar positions', bro
         await tap('.layout-dock');
         assert.equal(await hitShoulder('.layout-panel'), true);
 
-        await tap('.layout-move');
+        await tap('.layout-toggle');
         assert.equal(await evaluate('OmoriControls.isEditing()'), true);
+        assert.equal(await evaluate('document.querySelector(".layout-toggle").getAttribute("aria-expanded")'), 'false');
         assert.deepEqual(await point(shoulder), center);
         assert.equal(await hitShoulder(shoulder), true);
         await drag(shoulder, -125, 6);
@@ -293,7 +317,7 @@ test('move mode exposes a saved shoulder covered by both toolbar positions', bro
     }
 
     await tap('.layout-toggle');
-    await tap('.layout-move');
+    await tap('.layout-toggle');
     await drag(shoulder, -125, 6);
     const moved = await point(shoulder);
     await tap('.layout-toggle');
@@ -552,7 +576,7 @@ test('a native window interruption ends the current layout gesture and keeps the
     await mouse('mouseReleased', slider.x + slider.width/4, 0);
     assert.equal(await evaluate('document.querySelector(".layout-opacity input").value'), keyOpacity);
     await send('Emulation.setTouchEmulationEnabled', {enabled:true,maxTouchPoints:2});
-    await tap('.layout-move');
+    await tap('.layout-toggle');
     const start = await point(face);
     await touch('touchStart', start);
     await touch('touchMove', {x:start.x-20,y:start.y});
@@ -834,7 +858,7 @@ test('a viewport resize keeps the layout draft and ends the drag measured in the
     const {evaluate, point, tap, resize, send, reload} = await openFixture(t);
     await resize(800, 400);
     await tap('.layout-toggle');
-    await tap('.layout-move');
+    await tap('.layout-toggle');
     const touch = (type, position) => send('Input.dispatchTouchEvent', {
         type,touchPoints:position ? [{id:1,x:position.x,y:position.y}] : []
     });
